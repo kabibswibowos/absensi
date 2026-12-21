@@ -46,6 +46,13 @@ class Main : ComponentActivity() {
         val client = Client(applicationContext)
             .setEndpoint("https://sgp.cloud.appwrite.io/v1")
             .setProject("6b28d1ee00115d5b8027")
+        // Batas waktu bawaan SDK 10 detik, terlalu pendek untuk kirim foto
+        Client::class.java.getDeclaredField("http").apply {
+            isAccessible = true
+            set(client, (get(client) as okhttp3.OkHttpClient).newBuilder()
+                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build())
+        }
         val account = Account(client)
         val hasil = TextView(this).apply { textSize = 16f; setTextIsSelectable(true) }
         val layar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 120, 48, 48) }
