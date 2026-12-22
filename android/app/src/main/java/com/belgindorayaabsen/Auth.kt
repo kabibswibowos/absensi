@@ -2,17 +2,8 @@ package com.belgindorayaabsen
 
 import android.app.Activity
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import android.net.Uri
 
-/**
- * Auth Google → sesi Appwrite.
- *
- * Di MainActivity:
- *  - ganti FirebaseAuth.signIn... menjadi Auth.signInWithGoogle(activity)
- *  - ganti FirebaseAuth.signOut menjadi Auth.signOut(context)
- *  - ganti Repo.user (FirebaseUser) menjadi Repo.user() (suspend)
- */
 object Auth {
     fun init(context: Context) {
         AppwriteApi.init(context)
@@ -22,9 +13,18 @@ object Auth {
         AppwriteApi.signInWithGoogle(activity)
     }
 
+    /** True jika URI callback OAuth berisi userId+secret dan sesi disimpan. */
+    fun handleRedirect(uri: Uri?): Boolean {
+        if (uri == null) return false
+        return AppwriteApi.handleOAuthRedirect(uri)
+    }
+
+    suspend fun completeOAuth(userId: String, secret: String) {
+        AppwriteApi.completeOAuthSession(userId, secret)
+    }
+
     suspend fun signOut(context: Context? = null) {
         AppwriteApi.signOut()
-        // Credential Manager clear opsional di MainActivity (ClearCredentialStateRequest)
     }
 
     suspend fun isLoggedIn(): Boolean = AppwriteApi.uid() != null

@@ -26,6 +26,7 @@ object Repo {
         return SessionUser(u.id, u.email, u.name)
     }
 
+
     suspend fun holidays(year: Int): List<Map<String, Any?>> {
         // Function belum punya aksi list_holidays khusus; baca lewat office/profile path di tahap lanjut.
         // Sementara: kosong (HR mengisi tabel holidays; aksi list ditambahkan di function berikutnya).
@@ -110,6 +111,8 @@ object Repo {
         val checkOut: AttendanceEntry? = null,
         val sessionId: String? = null,
     )
+
+    suspend fun todayServer(uid: String): TodayAttendance = today(uid)
 
     suspend fun today(uid: String): TodayAttendance {
         val res = AppwriteApi.call("riwayat_absen", mapOf("limit" to 10))
@@ -240,9 +243,16 @@ object Repo {
         return try {
             val res = AppwriteApi.call("lembur_aktif")
             val o = res.optJSONObject("lembur") ?: return null
-            o.keys().asSequence().associateWith { k ->
-                val v = o.get(k); if (v == JSONObject.NULL) null else v
+            val map = mutableMapOf<String, Any?>()
+            o.keys().forEach { k ->
+                val v = o.get(k)
+                map[k] = if (v == JSONObject.NULL) null else v
             }
+            if (map["endTime"] == null) map["endTime"] = map["end"]
+            if (map["startTime"] == null) map["startTime"] = map["start"]
+            if (map["reason"] == null) map["reason"] = map["note"]
+            if (map["id"] == null) map["id"] = o.optString("\$id").ifBlank { null }
+            map
         } catch (_: Exception) {
             null
         }

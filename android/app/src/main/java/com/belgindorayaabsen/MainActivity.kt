@@ -1,5 +1,7 @@
 package com.belgindorayaabsen
 
+import java.time.Instant
+
 import android.Manifest
 import android.app.Activity
 import android.app.DatePickerDialog
@@ -197,7 +199,13 @@ private fun AppRoot(activity: Activity) {
             notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
         }
     }
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) {
+        val data = activity.intent?.data
+        if (Auth.handleRedirect(data)) {
+            // sesi dari deep link OAuth
+        }
+        refresh()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
     LaunchedEffect(screen) {
         if (screen is Screen.Pending || screen is Screen.Invited || screen is Screen.FaceReady || screen is Screen.Rejected) {
@@ -268,7 +276,7 @@ private fun AppRoot(activity: Activity) {
         busy = true
         try {
             val latest = Repo.employee(uid)
-            val until = latest?.faceEnrollmentUntil?.toDate()?.time ?: 0L
+            val until = latest?.faceEnrollmentUntil?.toEpochMilli() ?: 0L
             if (latest?.status == "invited" && until > System.currentTimeMillis()) {
                 capture = Mode.REGISTER
             } else {
@@ -319,7 +327,7 @@ private fun AppRoot(activity: Activity) {
                     r.startSimilarity < 0.5f || minPair < 0.7f -> floatingNotice = "Pengambilan gambar gagal, wajah kurang jelas."
                     else -> {
                         val current = Repo.employee(u.uid)
-                        val gate = current?.faceEnrollmentUntil?.toDate()?.time ?: 0L
+                        val gate = current?.faceEnrollmentUntil?.toEpochMilli() ?: 0L
                         if (current?.status != "invited" || gate <= System.currentTimeMillis()) {
                             notice = "Masa pendaftaran wajah dari HR sudah berakhir atau belum dibuka. Periksa kembali status undangan."
                             refresh()
@@ -396,7 +404,7 @@ private fun AppRoot(activity: Activity) {
                 notice = "Pendaftaran wajah gagal: ${e.message ?: "silakan coba kembali."}"
             } else if (homeEmp != null) {
                 // Periksa dokumen attendance dari SERVER sebelum meminta pengguna mencoba lagi.
-                val latest = try { Repo.todayServer(homeEmp.uid) } catch (_: Exception) { null }
+                val latest = try { Repo.today(homeEmp.uid) } catch (_: Exception) { null }
                 val savedAt = when (mode) {
                     Mode.CHECK_IN -> latest?.checkIn?.waktu
                     Mode.CHECK_OUT -> latest?.checkOut?.waktu
@@ -414,7 +422,7 @@ private fun AppRoot(activity: Activity) {
                     val serverMessage = (e as? AppwriteApiException)?.message
                         ?.substringAfter(": ")?.takeIf { it.isNotBlank() }
                     notice = when (e) {
-                        is AppwriteApiException -> "Absensi ditolak/gagal diproses oleh server (${e.code.name}): ${serverMessage ?: "Tidak ada keterangan dari server."}"
+                        is AppwriteApiException -> "Absensi ditolak/gagal diproses oleh server (${e.code}): ${serverMessage ?: "Tidak ada keterangan dari server."}"
                         else -> "Gagal mengirim absensi (${e.javaClass.simpleName}): ${e.message ?: "Tidak ada keterangan error."}. Riwayat server belum menunjukkan absensi tersimpan. Periksa koneksi sebelum mencoba lagi."
                     }
                 }
@@ -592,7 +600,7 @@ private fun PendingScreen(contact: String, busy: Boolean, onRefresh: () -> Unit,
 
 @Composable
 private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEnroll: () -> Unit, onRespond: (String) -> Unit, onRefresh: () -> Unit, onLogout: () -> Unit) {
-    val until = emp.faceEnrollmentUntil?.toDate()?.time ?: 0L
+    val until = emp.faceEnrollmentUntil?.toEpochMilli() ?: 0L
     val gateOpen = until > System.currentTimeMillis()
     CandidateStatusPage("UNDANGAN INTERVIEW", "Anda diundang", "${invitationLabel(emp)}\n\nPersiapkan diri dan hadir sesuai jadwal yang diberikan HR.", contact, busy, onRefresh, onLogout) {
         HorizontalDivider(color = Line)
@@ -622,7 +630,7 @@ private fun FaceReadyScreen(contact: String, busy: Boolean, onRefresh: () -> Uni
 
 @Composable
 private fun RejectedScreen(rejection: RegistrationRejection, busy: Boolean, onRefresh: () -> Unit, onLogout: () -> Unit) {
-    val expiry = rejection.expiresAt?.toDate()?.let { formatDate(it.time) } ?: "belum tersedia"
+    val expiry = rejection.expiresAt?.toEpochMilli()?.let { formatDate(it) } ?: "belum tersedia"
     CandidateStatusPage("PENDAFTARAN DITOLAK", "Status pendaftaran: ditolak", "HR telah menolak pendaftaran ini. Silakan hubungi HR jika memerlukan informasi lebih lanjut.", "", busy, onRefresh, onLogout) {
         Text("Pendaftaran ulang tersedia setelah: $expiry", color = Muted)
         Text("Data identitas/KTP pendaftaran sebelumnya telah dihapus oleh HR.", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -656,8 +664,8 @@ private fun invitationLabel(emp: Employee): String {
     return "Diundang interview: $time, $note"
 }
 
-private fun formatLocalDateTime(timestamp: com.google.firebase.Timestamp?): String =
-    timestamp?.let { formatTimestamp(it.toDate().time) } ?: "belum ditentukan"
+private fun formatLocalDateTime(instant: java.time.Instant?): String =
+    instant?.let { formatTimestamp(it.toEpochMilli()) } ?: "belum ditentukan"
 
 private fun formatTimestamp(epochMillis: Long): String = try {
     val fmt = DateTimeFormatter.ofPattern("EEEE, dd MMM, HH.mm", Locale("id", "ID"))
@@ -750,7 +758,7 @@ private fun HomeScreen(
     // Evaluasi jam pulang memakai zona waktu kantor (Asia/Jakarta). UI diperbarui
     // berkala agar tombol lembur baru muncul setelah jadwal pulang terlewati.
     var currentTime by remember { mutableStateOf(LocalTime.now(Config.ZONE)) }
-    var liveOvertime by remember(overtimeToday?.id) { mutableStateOf(overtimeToday) }
+    var liveOvertime by remember(overtimeToday?.get("id") ?: overtimeToday?.get("status")) { mutableStateOf(overtimeToday) }
     LaunchedEffect(emp.uid) {
         while (true) {
             currentTime = LocalTime.now(Config.ZONE)
@@ -759,8 +767,8 @@ private fun HomeScreen(
         }
     }
     val afterWorkEnd = WorkSchedule.isWorkDay(scheduleDate, emp.workDays) && runCatching { !currentTime.isBefore(LocalTime.parse(effectiveWorkEnd)) }.getOrDefault(false)
-    val otStatusForLock = liveOvertime?.getString("status") ?: "none"
-    val otEndTime = liveOvertime?.getString("endTime")
+    val otStatusForLock = liveOvertime?.get("status")?.toString() ?: "none"
+    val otEndTime = liveOvertime?.get("endTime")?.toString()
     val clockOutLocked = otStatusForLock == "approved" && runCatching {
         val end = LocalTime.parse(otEndTime ?: LocalTime.parse(effectiveWorkEnd).plusHours(4).format(DateTimeFormatter.ofPattern("HH:mm")))
         currentTime.isBefore(end.minusMinutes(5))
@@ -900,7 +908,7 @@ private fun HomeScreen(
                         }
                     }
                     run {
-                        val otStatus = liveOvertime?.getString("status") ?: "none"
+                        val otStatus = liveOvertime?.get("status")?.toString() ?: "none"
                         val showOvertimePrompt = afterWorkEnd && outTs == null && otStatus !in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed")
                         // Kartu lembur tidak ditampilkan sebelum jam pulang. Setelah jam pulang,
                         // karyawan memilih Absen Pulang atau mulai Lembur.
@@ -911,11 +919,11 @@ private fun HomeScreen(
                                     when {
                                         otStatus == "pending" -> {
                                             Text("Menunggu persetujuan Mandor kelompok Anda", color = Navy, fontWeight = FontWeight.SemiBold)
-                                            Text("Pekerjaan: ${liveOvertime?.getString("reason") ?: "—"} · Rencana selesai ${liveOvertime?.getString("endTime") ?: "—"} WIB", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                            Text("Pekerjaan: ${liveOvertime?.get("reason")?.toString() ?: "—"} · Rencana selesai ${liveOvertime?.get("endTime")?.toString() ?: "—"} WIB", color = Muted, style = MaterialTheme.typography.bodySmall)
                                         }
                                         otStatus == "hr_pending" || otStatus == "hr_confirmed" -> {
                                             Text(if (otStatus == "hr_confirmed") "Lembur telah diperiksa HR" else "Lembur tercatat · menunggu pemeriksaan HR", color = Navy, fontWeight = FontWeight.SemiBold)
-                                            Text("Tidak ada Mandor yang ditugaskan. Anda dapat absen pulang 5 menit sebelum ${liveOvertime?.getString("endTime") ?: "—"} WIB.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                                            Text("Tidak ada Mandor yang ditugaskan. Anda dapat absen pulang 5 menit sebelum ${liveOvertime?.get("endTime")?.toString() ?: "—"} WIB.", color = Muted, style = MaterialTheme.typography.bodySmall)
                                             if (clockOutLocked) Text("Absen pulang lembur belum aktif.", color = androidx.compose.ui.graphics.Color(0xFFB45309), fontWeight = FontWeight.SemiBold)
                                             else Button(onClick = onOut, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Teal)) { Text("ABSEN PULANG") }
                                         }

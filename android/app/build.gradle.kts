@@ -59,8 +59,7 @@ android {
 
 dependencies {
     // Appwrite (pengganti Firebase Auth / Firestore / Functions)
-    implementation("io.appwrite:sdk-for-android:6.1.0")
-
+    
     // Google Credentials (opsional; OAuth utama lewat Appwrite)
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
@@ -101,6 +100,7 @@ dependencies {
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.browser:browser:1.8.0")
 
     // QR / Barcode
     implementation("com.google.zxing:core:3.5.3")
