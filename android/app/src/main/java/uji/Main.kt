@@ -73,6 +73,12 @@ class Main : ComponentActivity() {
             val r = Functions(client).createExecution("api", "{\"aksi\":\"saya\"}", method = ExecutionMethod.POST)
             hasil.text = "Kode ${r.responseStatusCode}\n${r.responseBody}"
         }
+        fun jawab(j: String) = suspend {
+            val r = Functions(client).createExecution("api", "{\"aksi\":\"konfirmasi\",\"jawaban\":\"$j\"}", method = ExecutionMethod.POST)
+            hasil.text = "Kode ${r.responseStatusCode}\n${r.responseBody}"
+        }
+        tombol("Konfirmasi HADIR interview", jawab("attending"))
+        tombol("Tidak bisa hadir interview", jawab("cannot_attend"))
         tombol("Keluar") {
             account.deleteSession("current")
             hasil.text = "Sudah keluar"
