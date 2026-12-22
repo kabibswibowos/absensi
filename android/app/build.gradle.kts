@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // google-services dihapus — auth & data memakai Appwrite
 }
 
 android {
@@ -13,27 +14,26 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 20
-        versionName = "2.0.0"
+        versionName = "1.5.0-appwrite"
     }
 
     val ksFile = System.getenv("KEYSTORE_FILE")
-    val ksPassword = System.getenv("KEYSTORE_PASSWORD")
 
-    signingConfigs {
-        if (!ksFile.isNullOrBlank() && !ksPassword.isNullOrBlank()) {
+    if (ksFile != null) {
+        signingConfigs {
             create("release") {
                 storeFile = file(ksFile)
-                storePassword = ksPassword
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = "absensi"
-                keyPassword = ksPassword
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfigs.findByName("release")?.let {
-                signingConfig = it
+            if (ksFile != null) {
+                signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = false
             proguardFiles(
@@ -58,9 +58,13 @@ android {
 }
 
 dependencies {
-    // Appwrite
-    implementation("io.appwrite:sdk-for-android:11.4.0")
-    implementation("androidx.core:core-ktx:1.13.1")
+    // Appwrite (pengganti Firebase Auth / Firestore / Functions)
+    implementation("io.appwrite:sdk-for-android:6.1.0")
+
+    // Google Credentials (opsional; OAuth utama lewat Appwrite)
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // Jetpack Compose
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -93,6 +97,7 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

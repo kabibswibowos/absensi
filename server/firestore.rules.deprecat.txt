@@ -1,0 +1,1 @@
+DEPRECATED — diganti Appwrite. Lihat README_server.txt dan functions/api/

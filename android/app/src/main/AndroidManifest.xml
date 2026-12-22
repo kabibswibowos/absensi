@@ -48,6 +48,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Callback OAuth Appwrite (Google login) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="appwrite-callback-6b28d1ee00115d5b8027"
+                    android:host="auth" />
+            </intent-filter>
         </activity>
 
         <provider
@@ -60,15 +69,7 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Kembali dari login Google (Appwrite) -->
-        <activity android:name="io.appwrite.views.CallbackActivity" android:exported="true">
-            <intent-filter android:label="android_web_auth">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="appwrite-callback-6b28d1ee00115d5b8027" />
-            </intent-filter>
-        </activity>
+        <!-- FCM dihapus: notifikasi Mandor lewat Appwrite tahap lanjut -->
 
         <!-- Pengingat absensi -->
         <receiver

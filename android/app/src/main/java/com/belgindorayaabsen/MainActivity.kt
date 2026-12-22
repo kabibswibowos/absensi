@@ -97,9 +97,9 @@ private fun hasCore(ctx: Context) = listOf(Manifest.permission.CAMERA, Manifest.
 @Composable
 private fun AppRoot(activity: Activity) {
     val ctx = LocalContext.current
+    LaunchedEffect(Unit) { Auth.init(ctx) }
     val scope = rememberCoroutineScope()
     val engine = remember { FaceEngine(ctx) }
-    Repo.init(ctx)
 
     var guard by remember { mutableStateOf(SecurityGuard.check(ctx)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { guard = SecurityGuard.check(ctx) }
@@ -126,11 +126,11 @@ private fun AppRoot(activity: Activity) {
             floatingNotice = null
         }
     }
-    var today by remember { mutableStateOf<Doc?>(null) }
+    var today by remember { mutableStateOf<Repo.TodayAttendance?>(null) }
     var history by remember { mutableStateOf<List<DayRecord>>(emptyList()) }
     var permissionHistory by remember { mutableStateOf<List<PermissionRecord>>(emptyList()) }
     var overtimeHistory by remember { mutableStateOf<List<OvertimeRecord>>(emptyList()) }
-    var overtimeToday by remember { mutableStateOf<Doc?>(null) }
+    var overtimeToday by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var pendingLoc by remember { mutableStateOf<PendingLocation?>(null) }
     var draft by remember { mutableStateOf(Draft()) }
     var showFaceConsent by remember { mutableStateOf(false) }
@@ -168,7 +168,7 @@ private fun AppRoot(activity: Activity) {
     suspend fun loadHome(emp: Employee) {
         try {
             today = Repo.today(emp.uid)
-            Reminders.syncFromServer(ctx, today?.get("checkIn") != null, today?.get("checkOut") != null)
+            Reminders.syncFromServer(ctx, today?.checkIn != null, today?.checkOut != null)
             history = Repo.history(emp.uid, emp)
             permissionHistory = Repo.permissionHistory(emp.uid)
             overtimeHistory = Repo.overtimeHistory(emp.uid)
@@ -177,9 +177,9 @@ private fun AppRoot(activity: Activity) {
     }
 
     suspend fun refresh() {
+        val u = Repo.user()
+        if (u == null) { screen = Screen.Login; return }
         try {
-            val u = Repo.restore()
-            if (u == null) { screen = Screen.Login; return }
             office = Repo.office()
             // Tombstone penolakan lama diabaikan; pendaftar yang dokumen employees-nya sudah dihapus dapat mendaftar ulang.
             val e = Repo.employee(u.uid)
@@ -193,8 +193,7 @@ private fun AppRoot(activity: Activity) {
                 else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
             }
         } catch (e: Exception) {
-            // A Firestore read failure is not an authentication failure. Keep the
-            // current screen/session; only a null Firebase user may route to Login.
+            // Kegagalan baca server bukan kegagalan autentikasi; sesi Appwrite tetap dijaga.
             notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
         }
     }
@@ -213,31 +212,30 @@ private fun AppRoot(activity: Activity) {
     fun androidId() = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
 
     fun signOut() = scope.launch {
-        Repo.signOut()
-        Reminders.clear(ctx); Reminders.setUid(ctx, null)
+        try { Auth.signOut() } catch (_: Exception) {}
         screen = Screen.Login
+        notice = null
     }
 
     fun googleSignIn() = scope.launch {
         busy = true
         try {
-            Repo.signIn(activity as androidx.activity.ComponentActivity)
+            Auth.signInWithGoogle(activity)
             refresh()
         } catch (e: Exception) { notice = "Login Google gagal: ${e.message}" }
         busy = false
     }
 
     fun submitRegistration() = scope.launch {
-        val u = Repo.user ?: return@launch
+        val u = Repo.user() ?: return@launch
         val ktp = ktpImage
         if (ktp == null) { notice = "Foto KTP belum ada. Kembali ke formulir dan pilih atau ambil foto KTP."; return@launch }
         busy = true
         var uploadedKtpPath: String? = null
         try {
-            val ktpPath = "ktp/${u.uid}_${java.util.UUID.randomUUID()}.jpg"
-            SupabaseStorage.upload(ktpPath, SupabaseStorage.toJpeg(ktp, 1600, 85))
-            uploadedKtpPath = ktpPath
+            val ktpB64 = SupabaseStorage.toBase64(ktp, 1600, 85)
             Repo.createEmployee(u.uid, mapOf(
+                "ktpPhoto" to ktpB64,
                 "name" to NameFmt.title(draft.name.trim()), "email" to (u.email ?: ""), "phone" to draft.phone.trim(),
                 "address" to draft.address.trim(), "birthDate" to (validBirth(draft.birth) ?: draft.birth.trim()),
                 "nik" to draft.nik.trim(), "birthPlace" to draft.birthPlace.trim(), "gender" to draft.gender,
@@ -249,6 +247,7 @@ private fun AppRoot(activity: Activity) {
                     mapOf("company" to draft.work3Company.trim(), "position" to draft.work3Position.trim(), "duration" to draft.work3Duration.trim(), "exitYear" to draft.work3ExitYear.trim(), "reason" to draft.work3Reason.trim())
                 ).filter { row -> row.values.any { it.toString().isNotBlank() } },
                 "registrationConsent" to draft.registrationConsent,
+                "registrationConsentAt" to java.time.Instant.now().toString(),
                 "ktpPhoto" to ktpPath, "position" to "", "status" to "pending",
                 "workStart" to "08:00", "workEnd" to "16:00", "deviceId" to androidId()
             ))
@@ -265,7 +264,7 @@ private fun AppRoot(activity: Activity) {
 
     fun confirmFaceConsent() = scope.launch {
         showFaceConsent = false
-        val uid = Repo.user?.uid ?: return@launch
+        val uid = Repo.user()?.uid ?: return@launch
         busy = true
         try {
             val latest = Repo.employee(uid)
@@ -313,7 +312,7 @@ private fun AppRoot(activity: Activity) {
         busy = true
         val homeEmp = (screen as? Screen.Home)?.emp
         try {
-            val u = Repo.user ?: return@launch
+            val u = Repo.user() ?: return@launch
             if (mode == Mode.REGISTER) {
                 val minPair = r.embeddings.flatMapIndexed { i, a -> r.embeddings.drop(i + 1).map { FaceEngine.cosine(a, it) } }.minOrNull() ?: 1f
                 when {
@@ -328,9 +327,9 @@ private fun AppRoot(activity: Activity) {
                             val masterPath = "master/${u.uid}_${java.util.UUID.randomUUID()}.jpg"
                             var masterUploaded = false
                             try {
-                                SupabaseStorage.upload(masterPath, SupabaseStorage.toJpeg(r.photo))
+                                /* master photo dikirim base64 di registerFace */ val _masterB64 = SupabaseStorage.toBase64(r.photo)
                                 masterUploaded = true
-                                Repo.registerFace(u.uid, r.embeddings.flatMap { it.toList() }, masterPath, r.spoofScore.toDouble())
+                                Repo.registerFace(u.uid, r.embeddings.flatMap { it.toList() }, _masterB64, r.spoofScore.toDouble())
                                 refresh()
                                 notice = "Pendaftaran wajah berhasil. Silakan kembali/temui HR untuk penetapan jabatan dan aktivasi akun."
                             } catch (e: Exception) {
@@ -399,8 +398,8 @@ private fun AppRoot(activity: Activity) {
                 // Periksa dokumen attendance dari SERVER sebelum meminta pengguna mencoba lagi.
                 val latest = try { Repo.todayServer(homeEmp.uid) } catch (_: Exception) { null }
                 val savedAt = when (mode) {
-                    Mode.CHECK_IN -> latest?.getTimestamp("checkIn.ts")
-                    Mode.CHECK_OUT -> latest?.getTimestamp("checkOut.ts")
+                    Mode.CHECK_IN -> latest?.checkIn?.waktu
+                    Mode.CHECK_OUT -> latest?.checkOut?.waktu
                     else -> null
                 }
                 if (latest != null) today = latest
@@ -412,10 +411,10 @@ private fun AppRoot(activity: Activity) {
                     }
                     try { history = Repo.history(homeEmp.uid, homeEmp) } catch (_: Exception) { }
                 } else {
-                    val serverMessage = (e as? ServerError)?.message
-                        ?.takeIf { it.isNotBlank() }
+                    val serverMessage = (e as? AppwriteApiException)?.message
+                        ?.substringAfter(": ")?.takeIf { it.isNotBlank() }
                     notice = when (e) {
-                        is ServerError -> "Absensi ditolak/gagal diproses oleh server (${e.code}): ${serverMessage ?: "Tidak ada keterangan dari server."}"
+                        is AppwriteApiException -> "Absensi ditolak/gagal diproses oleh server (${e.code.name}): ${serverMessage ?: "Tidak ada keterangan dari server."}"
                         else -> "Gagal mengirim absensi (${e.javaClass.simpleName}): ${e.message ?: "Tidak ada keterangan error."}. Riwayat server belum menunjukkan absensi tersimpan. Periksa koneksi sebelum mencoba lagi."
                     }
                 }
@@ -480,14 +479,14 @@ private fun AppRoot(activity: Activity) {
                         if (category == "Datang Terlambat") {
                             val latePhoto = photo?.let {
                                 val path = "late_permissions/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                SupabaseStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = path; path
+                                uploadedAttachmentPath = path; path  // foto lampiran: path lokal; upload Appwrite via Function tahap izin penuh
                             }
                             Repo.submitLatePermission(s.emp.uid, s.emp, startDate, reason, requestedTime ?: "", latePhoto)
                             notice = "Pengajuan datang terlambat berhasil dikirim dan menunggu pemeriksaan HRD."
                         } else {
                             val photoPath = photo?.let {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                SupabaseStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = path; path
+                                uploadedAttachmentPath = path; path  // foto lampiran: path lokal; upload Appwrite via Function tahap izin penuh
                             }
                             Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
@@ -657,7 +656,7 @@ private fun invitationLabel(emp: Employee): String {
     return "Diundang interview: $time, $note"
 }
 
-private fun formatLocalDateTime(timestamp: Timestamp?): String =
+private fun formatLocalDateTime(timestamp: com.google.firebase.Timestamp?): String =
     timestamp?.let { formatTimestamp(it.toDate().time) } ?: "belum ditentukan"
 
 private fun formatTimestamp(epochMillis: Long): String = try {
@@ -683,14 +682,14 @@ private fun Centered(title: String, body: String, content: @Composable ColumnSco
 
 @Composable
 private fun HomeScreen(
-    emp: Employee, today: Doc?, history: List<DayRecord>,
-    permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: Doc?,
+    emp: Employee, today: Repo.TodayAttendance?, history: List<DayRecord>,
+    permissions: List<PermissionRecord>, overtimes: List<OvertimeRecord>, overtimeToday: Map<String, Any?>?,
     onIn: () -> Unit, onOut: () -> Unit, onStartOvertime: (String, String) -> Unit,
     onRequest: (String, String, String, String, String?, ByteArray?) -> Unit, onLogout: () -> Unit
 ) {
     val ctx = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    var privateMasterPhotoUrl by remember(emp.masterPhoto) { mutableStateOf<ByteArray?>(null) }
+    var privateMasterPhotoUrl by remember(emp.masterPhoto) { mutableStateOf<String?>(null) }
     LaunchedEffect(emp.uid, emp.masterPhoto) {
         privateMasterPhotoUrl = if (emp.masterPhoto.isNotBlank()) runCatching { Repo.myMasterPhotoUrl() }.getOrNull() else null
     }
@@ -742,12 +741,12 @@ private fun HomeScreen(
             calendarLoading = true
             calendarError = null
             try { holidayRows = Repo.holidays(calendarYear) }
-            catch (e: Exception) { calendarError = "Kalender belum dapat dimuat. Periksa koneksi lalu coba lagi." }
+            catch (e: Exception) { calendarError = "Kalender belum dapat dimuat. Periksa koneksi atau data holidays di Appwrite." }
             finally { calendarLoading = false }
         }
     }
-    val inTs = today?.getTimestamp("checkIn.ts")
-    val outTs = today?.getTimestamp("checkOut.ts")
+    val inTs = today?.checkIn?.waktu
+    val outTs = today?.checkOut?.waktu
     // Evaluasi jam pulang memakai zona waktu kantor (Asia/Jakarta). UI diperbarui
     // berkala agar tombol lembur baru muncul setelah jadwal pulang terlewati.
     var currentTime by remember { mutableStateOf(LocalTime.now(Config.ZONE)) }
@@ -1005,7 +1004,7 @@ private fun HomeScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PROFIL KARYAWAN"); TextButton(onClick = onLogout) { Text("Keluar") } }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            if (privateMasterPhotoUrl != null) {
+                            if (!privateMasterPhotoUrl.isNullOrBlank()) {
                                 AsyncImage(model = privateMasterPhotoUrl, contentDescription = "Foto profil ${emp.name}", modifier = Modifier.size(112.dp).clip(androidx.compose.foundation.shape.CircleShape), contentScale = ContentScale.Crop)
                             } else Surface(modifier = Modifier.size(112.dp), color = Teal, shape = androidx.compose.foundation.shape.CircleShape) { Box(contentAlignment = Alignment.Center) { Text(emp.name.take(1).uppercase(), color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineLarge) } }
                             Text(emp.name, color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

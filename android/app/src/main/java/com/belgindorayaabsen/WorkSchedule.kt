@@ -22,7 +22,7 @@ object WorkSchedule {
         val kind = normalizeLabel(label)
         if (kind == "shift1" || kind == "shift2") {
             val times = when (date.dayOfWeek) {
-                DayOfWeek.SATURDAY -> if (kind == "shift1") ("06:00" to "11:30") else ("11:30" to "17:00")
+                DayOfWeek.SATURDAY -> if (kind == "shift1") ("06:00" to "11:30") else ("11:30" to "16:00")
                 else -> if (kind == "shift1") ("06:00" to "14:00") else ("14:00" to "22:00")
             }
             return Daily(kind, times.first, times.second, true)

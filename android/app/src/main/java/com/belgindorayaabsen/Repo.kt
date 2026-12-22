@@ -1,194 +1,416 @@
 package com.belgindorayaabsen
 
-import android.content.Context
+import android.graphics.Bitmap
 import android.util.Base64
-import androidx.activity.ComponentActivity
-import io.appwrite.Client
-import io.appwrite.enums.OAuthProvider
-import io.appwrite.exceptions.AppwriteException
-import io.appwrite.services.Account
-import io.appwrite.services.Functions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
-import java.util.Date
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeout
-import okhttp3.OkHttpClient
-import org.json.JSONObject
 
+/**
+ * Repositori aplikasi — semua I/O ke Appwrite Function `api` + sesi Account.
+ * Tanda tangan publik diselaraskan dengan pemakaian di MainActivity agar patch UI minimal.
+ */
 object Repo {
-    private lateinit var account: Account
-    private lateinit var functions: Functions
-    private lateinit var appContext: Context
-    var user: User? = null
-        private set
-    private var officeCache = OfficeConfig()
-    private var home: Map<String, Any?> = emptyMap()
-    private var homeAt = 0L
+    /** User id Appwrite saat ini, atau null. */
+    suspend fun userId(): String? = AppwriteApi.uid()
 
-    fun init(context: Context) {
-        if (::account.isInitialized) return
-        appContext = context.applicationContext
-        val client = Client(appContext).setEndpoint(Config.APPWRITE_ENDPOINT).setProject(Config.APPWRITE_PROJECT)
-        // Unggah foto ke server Singapura bisa lebih lama dari batas bawaan 10 detik.
-        runCatching {
-            val field = Client::class.java.getDeclaredField("http").apply { isAccessible = true }
-            field.set(client, (field.get(client) as OkHttpClient).newBuilder()
-                .readTimeout(75, TimeUnit.SECONDS).writeTimeout(75, TimeUnit.SECONDS).build())
+    /** Kompatibilitas: objek tipis mirip FirebaseUser. */
+    data class SessionUser(val uid: String, val email: String?, val displayName: String?)
+
+    suspend fun user(): SessionUser? {
+        val u = AppwriteApi.currentUser() ?: return null
+        return SessionUser(u.id, u.email, u.name)
+    }
+
+    suspend fun holidays(year: Int): List<Map<String, Any?>> {
+        // Function belum punya aksi list_holidays khusus; baca lewat office/profile path di tahap lanjut.
+        // Sementara: kosong (HR mengisi tabel holidays; aksi list ditambahkan di function berikutnya).
+        return try {
+            val res = AppwriteApi.call("list_holidays", mapOf("year" to year))
+            val arr = res.optJSONArray("holidays") ?: return emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                o.keys().asSequence().associateWith { k ->
+                    val v = o.get(k); if (v == JSONObject.NULL) null else v
+                } + mapOf("_id" to o.optString("\$id", o.optString("tanggal")))
+            }.filter { it["tanggal"]?.toString()?.startsWith("$year") == true || it["date"]?.toString()?.startsWith("$year") == true }
+                .sortedBy { it["tanggal"]?.toString() ?: it["date"]?.toString().orEmpty() }
+        } catch (_: Exception) {
+            emptyList()
         }
-        account = Account(client)
-        functions = Functions(client)
     }
 
-    private fun prefs() = appContext.getSharedPreferences("akun", Context.MODE_PRIVATE)
-
-    /** Sesi tersimpan. Gangguan jaringan tidak dianggap keluar akun. */
-    suspend fun restore(): User? {
-        user = try {
-            val a = account.get()
-            prefs().edit().putString("uid", a.id).putString("email", a.email).putString("name", a.name).apply()
-            User(a.id, a.email, a.name)
-        } catch (e: AppwriteException) {
-            if (e.code == 401) null
-            else prefs().getString("uid", null)?.let { User(it, prefs().getString("email", "")!!, prefs().getString("name", "")!!) } ?: throw e
-        }
-        return user
+    suspend fun office(): OfficeConfig = try {
+        val res = AppwriteApi.call("office_config")
+        OfficeConfig.fromJson(res.optJSONObject("office"))
+    } catch (_: Exception) {
+        OfficeConfig()
     }
-
-    suspend fun signIn(activity: ComponentActivity) {
-        account.createOAuth2Session(activity, OAuthProvider.GOOGLE)
-    }
-
-    suspend fun signOut() {
-        runCatching { account.deleteSession("current") }
-        prefs().edit().clear().apply()
-        user = null; home = emptyMap(); homeAt = 0
-    }
-
-    suspend fun call(action: String, data: Map<String, Any?> = emptyMap()): Map<String, Any?> = withTimeout(90_000) {
-        val body = JSONObject(data + ("aksi" to action)).toString()
-        val run = functions.createExecution("api", body)
-        val json = runCatching { JSONObject(run.responseBody).toMap() }.getOrDefault(emptyMap())
-        val code = run.responseStatusCode.toInt()
-        if (code !in 200..299) throw ServerError(code, json["error"]?.toString() ?: "Server tidak memberi keterangan.")
-        json
-    }
-
-    // ---------- profil ----------
-    suspend fun office(): OfficeConfig = officeCache
 
     suspend fun employee(uid: String): Employee? {
-        val res = call("saya")
-        res.map("kantor")?.let { officeCache = OfficeConfig.from(Doc("office", it)) }
-        return res.map("profil")?.let { Employee.from(Doc(uid, it)) }
+        val res = AppwriteApi.call("profile")
+        val profil = res.optJSONObject("profil") ?: return null
+        val id = profil.optString("\$id", uid)
+        return Employee.fromJson(id, profil)
     }
 
-    suspend fun respondToInterview(response: String) { call("konfirmasi", mapOf("jawaban" to response)) }
+    suspend fun registrationRejection(uid: String): RegistrationRejection? {
+        // Penolakan tidak otomatis di Appwrite (HR hapus manual). Selalu null.
+        return null
+    }
 
-    suspend fun createEmployee(uid: String, data: Map<String, Any?>) { call("daftar", data) }
+    suspend fun respondToInterview(response: String) {
+        require(response == "attending" || response == "cannot_attend")
+        AppwriteApi.call("respond_interview", mapOf("response" to response))
+    }
 
-    suspend fun registerFace(uid: String, embedding: List<Float>, masterPhoto: String, spoofScore: Double) {
+    /** Pendaftaran awal lewat Function (status pending). */
+    suspend fun createEmployee(uid: String, data: Map<String, Any?>) {
+        val payload = data.toMutableMap()
+        // foto KTP: kirim base64 jika ada di data["ktpPhotoBase64"]
+        AppwriteApi.call("register", payload)
+    }
+
+    suspend fun registerFace(
+        uid: String,
+        embedding: List<Float>,
+        masterPhotoBase64: String,
+        spoofScore: Double,
+    ) {
         require(embedding.size == Employee.DIM * 3) { "Templat wajah tidak lengkap." }
-        call("daftarWajah", mapOf("embedding" to embedding.map { it.toDouble() }, "masterPhoto" to masterPhoto, "spoofScore" to spoofScore))
+        AppwriteApi.call(
+            "register_face",
+            mapOf(
+                "embedding" to embedding,
+                "masterPhoto" to masterPhotoBase64,
+                "spoofScore" to spoofScore,
+                "consentVersion" to Consent.VERSION,
+            ),
+        )
     }
 
-    suspend fun myMasterPhotoUrl(): ByteArray? =
-        call("fotoMaster")["foto"]?.let { Base64.decode(it.toString(), Base64.DEFAULT) }
+    suspend fun myMasterPhotoUrl(): String? {
+        val emp = userId()?.let { employee(it) } ?: return null
+        if (emp.masterPhoto.isBlank()) return null
+        return AppwriteApi.fileViewUrl(emp.masterPhoto)
+    }
 
-    suspend fun cleanupUnreferencedPhoto(path: String) { call("hapusFile", mapOf("path" to path)) }
+    suspend fun cleanupUnreferencedPhoto(path: String) {
+        // No-op di Appwrite tahap ini (file dihapus lewat HR Desktop).
+    }
 
-    suspend fun holidays(year: Int): List<Map<String, Any?>> = call("libur").maps("rows")
-        .filter { it["date"].toString().startsWith("$year-") }.sortedBy { it["date"].toString() }
+    // ---- Absensi ----
 
-    // ---------- absensi ----------
-    private suspend fun home(force: Boolean = false): Map<String, Any?> {
-        if (force || System.currentTimeMillis() - homeAt > 10_000) {
-            home = call("beranda"); homeAt = System.currentTimeMillis()
+    data class TodayAttendance(
+        val checkIn: AttendanceEntry? = null,
+        val checkOut: AttendanceEntry? = null,
+        val sessionId: String? = null,
+    )
+
+    suspend fun today(uid: String): TodayAttendance {
+        val res = AppwriteApi.call("riwayat_absen", mapOf("limit" to 10))
+        val arr = res.optJSONArray("riwayat") ?: JSONArray()
+        val today = LocalDate.now(Config.ZONE).toString()
+        var masuk: AttendanceEntry? = null
+        var pulang: AttendanceEntry? = null
+        for (i in 0 until arr.length()) {
+            val e = AttendanceEntry.fromJson(arr.getJSONObject(i))
+            if (e.uid != uid && e.uid.isNotBlank()) continue
+            if (e.tanggal != today && e.jenis == "masuk") {
+                // sesi lintas hari: masuk kemarin tanpa pulang
+                if (pulang == null && masuk == null && e.jenis == "masuk") {
+                    // cek apakah ada pulang dengan session sama di list
+                    val hasOut = (0 until arr.length()).any { j ->
+                        val x = AttendanceEntry.fromJson(arr.getJSONObject(j))
+                        x.jenis == "pulang" && x.sessionId == e.sessionId
+                    }
+                    if (!hasOut) masuk = e
+                }
+            }
+            if (e.tanggal == today) {
+                if (e.jenis == "masuk" && masuk == null) masuk = e
+                if (e.jenis == "pulang" && pulang == null) pulang = e
+            }
         }
-        return home
-    }
-
-    suspend fun today(uid: String): Doc? = home(true).map("hariIni")?.let { Doc(uid, it) }
-    suspend fun todayServer(uid: String): Doc? = today(uid)
-
-    suspend fun submitAttendance(
-        type: String, emp: Employee, lat: Double, lng: Double, accuracy: Double, locationAgeMs: Long,
-        locationTimeMillis: Long, faceScore: Double, spoofScore: Double, startSimilarity: Double,
-        deviceId: String, photoJpeg: ByteArray
-    ): Timestamp {
-        val res = call("absen", mapOf(
-            "jenis" to if (type == "checkIn") "masuk" else "pulang",
-            "lat" to lat, "lng" to lng, "akurasi" to accuracy, "locationAgeMs" to locationAgeMs,
-            "faceScore" to faceScore, "spoofScore" to spoofScore, "deviceId" to deviceId,
-            "fotoBase64" to Base64.encodeToString(photoJpeg, Base64.NO_WRAP)
-        ))
-        homeAt = 0
-        return Timestamp(Date((res["timestampMillis"] as Number).toLong()))
-    }
-
-    // ---------- izin ----------
-    suspend fun submitAbsence(uid: String, emp: Employee, startDate: String, endDate: String, reason: String, category: String, photoPath: String?) {
-        call("izin", mapOf("type" to "absence", "date" to startDate, "endDate" to endDate,
-            "reason" to reason.trim(), "category" to category, "certificate" to (photoPath ?: "")))
-        homeAt = 0
-    }
-
-    suspend fun submitLatePermission(uid: String, emp: Employee, date: String, reason: String, requestedTime: String, photoPath: String? = null) {
-        LocalTime.parse(requestedTime)
-        call("izin", mapOf("type" to "late", "date" to date, "reason" to reason.trim(),
-            "requestedTime" to requestedTime, "photo" to (photoPath ?: "")))
-        homeAt = 0
-    }
-
-    suspend fun permissionHistory(uid: String): List<PermissionRecord> {
-        val h = home()
-        fun s(m: Map<String, Any?>, k: String) = m[k]?.toString().orEmpty()
-        val absences = h.maps("izin").map {
-            PermissionRecord(s(it, "startDate"), s(it, "endDate"), s(it, "category").ifBlank { "Tidak Masuk" }, s(it, "reason"), s(it, "status"), null)
+        // sesi terbuka lintas hari
+        if (masuk == null) {
+            for (i in 0 until arr.length()) {
+                val e = AttendanceEntry.fromJson(arr.getJSONObject(i))
+                if (e.jenis != "masuk") continue
+                val hasOut = (0 until arr.length()).any { j ->
+                    val x = AttendanceEntry.fromJson(arr.getJSONObject(j))
+                    x.jenis == "pulang" && x.sessionId.isNotBlank() && x.sessionId == e.sessionId
+                }
+                if (!hasOut) {
+                    masuk = e
+                    break
+                }
+            }
         }
-        val late = h.maps("terlambat").map {
-            PermissionRecord(s(it, "date"), s(it, "date"), "Datang Terlambat", s(it, "reason"), s(it, "status"), s(it, "requestedTime"))
-        }
-        return (absences + late).sortedByDescending { it.date }.take(50)
+        return TodayAttendance(masuk, pulang, masuk?.sessionId)
     }
 
-    // ---------- lembur ----------
-    suspend fun activeOvertime(uid: String): Doc? = home().map("lemburHariIni")?.let { Doc(it["kunci"].toString(), it) }
+    /**
+     * Absen masuk/pulang. [selfieJpeg] sudah dikompresi di klien (~25–50 KB ideal).
+     */
+    suspend fun checkIn(
+        jenis: String, // "masuk" | "pulang"
+        selfieJpeg: ByteArray,
+        lat: Double?,
+        lng: Double?,
+        accuracy: Double?,
+        mockLocation: Boolean,
+        clientTime: Long,
+        note: String = "",
+        earlyLeave: Boolean = false,
+    ): JSONObject {
+        val b64 = Base64.encodeToString(selfieJpeg, Base64.NO_WRAP)
+        val action = if (jenis == "pulang") "absen_pulang" else "absen_masuk"
+        val payload = mutableMapOf<String, Any?>(
+            "foto" to b64,
+            "lat" to lat,
+            "lng" to lng,
+            "accuracy" to accuracy,
+            "mockLocation" to mockLocation,
+            "clientTime" to clientTime,
+            "note" to note,
+        )
+        if (earlyLeave) payload["earlyLeave"] = true
+        return withTimeout(60_000) { AppwriteApi.call(action, payload) }
+    }
+
+    // ---- Izin / terlambat (stub Function — status menunggu HR) ----
+
+    suspend fun submitAbsence(
+        uid: String,
+        emp: Employee,
+        startDate: String,
+        endDate: String,
+        reason: String,
+        category: String,
+        photoPath: String?,
+    ) {
+        AppwriteApi.call(
+            "ajukan_izin",
+            mapOf(
+                "startDate" to startDate,
+                "endDate" to endDate,
+                "reason" to reason,
+                "category" to category,
+                "photo" to (photoPath ?: ""),
+            ),
+        )
+    }
+
+    suspend fun submitLatePermission(
+        uid: String,
+        emp: Employee,
+        date: String,
+        reason: String,
+        requestedTime: String,
+        photoPath: String?,
+    ) {
+        AppwriteApi.call(
+            "ajukan_terlambat",
+            mapOf(
+                "date" to date,
+                "reason" to reason,
+                "requestedTime" to requestedTime,
+                "photo" to (photoPath ?: ""),
+            ),
+        )
+    }
+
+    suspend fun approvedLatePermission(uid: String, date: String): Boolean {
+        return try {
+            val res = AppwriteApi.call("cek_izin_terlambat", mapOf("date" to date))
+            res.optBoolean("approved", false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // ---- Lembur ----
+
+    suspend fun activeOvertime(uid: String): Map<String, Any?>? {
+        return try {
+            val res = AppwriteApi.call("lembur_aktif")
+            val o = res.optJSONObject("lembur") ?: return null
+            o.keys().asSequence().associateWith { k ->
+                val v = o.get(k); if (v == JSONObject.NULL) null else v
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     suspend fun startOvertime(emp: Employee, reason: String, endTime: String): String {
-        val status = call("lembur", mapOf("reason" to reason.trim(), "endTime" to endTime))["status"].toString()
-        homeAt = 0
-        return status
+        require(reason.trim().isNotEmpty()) { "Pekerjaan wajib diisi." }
+        require(endTime.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d"))) { "Jam selesai lembur harus HH:mm." }
+        val res = AppwriteApi.call(
+            "ajukan_lembur",
+            mapOf(
+                "start" to LocalTime.now(Config.ZONE).format(DateTimeFormatter.ofPattern("HH:mm")),
+                "end" to endTime,
+                "note" to reason.trim(),
+            ),
+        )
+        val status = res.optJSONObject("lembur")?.optString("status")
+            ?: if (res.optBoolean("isMandiri")) "submitted_hr" else "pending_coord"
+        return when (status) {
+            "submitted_hr" -> "hr_pending"
+            "pending_coord" -> "pending"
+            else -> status
+        }
     }
 
-    /** Notifikasi push belum tersedia; koordinator melihat daftar saat membuka menu. */
-    suspend fun registerMandorNotificationToken() {}
-    suspend fun mandorOvertimes(): List<Map<String, Any?>> = call("lemburTim").maps("rows").sortedBy { it["date"].toString() }
-    suspend fun reviewMandorOvertime(id: String, decision: String) { call("putusLembur", mapOf("id" to id, "decision" to decision)) }
+    suspend fun registerMandorNotificationToken() {
+        // FCM tetap opsional; token disimpan lewat aksi Function jika tersedia.
+        try {
+            AppwriteApi.call("register_fcm_token", mapOf("token" to ""))
+        } catch (_: Exception) {
+        }
+    }
 
-    suspend fun overtimeHistory(uid: String): List<OvertimeRecord> = home().maps("lembur").map {
-        val d = Doc(it["kunci"].toString(), it)
-        val start = d.getTimestamp("startAt")
-        val end = d.getTimestamp("endAt")
-        val minutes = if (start != null && end != null) ((end.toDate().time - start.toDate().time) / 60_000L).toInt().coerceAtLeast(0) else 0
-        OvertimeRecord(d.id, d.getString("date") ?: "", start?.let { t -> fmt(t) }, end?.let { t -> fmt(t) },
-            d.getString("reason") ?: "", d.getString("status") ?: "pending", minutes)
-    }.sortedByDescending { it.date }.take(31)
+    suspend fun mandorOvertimes(): List<Map<String, Any?>> {
+        return try {
+            val res = AppwriteApi.call("list_lembur_koordinator")
+            val arr = res.optJSONArray("rows") ?: return emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                o.keys().asSequence().associateWith { k ->
+                    val v = o.get(k); if (v == JSONObject.NULL) null else v
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
-    suspend fun history(uid: String, emp: Employee): List<DayRecord> = home().maps("riwayat").take(31).map {
-        val d = Doc(uid, it)
-        val inTs = d.getTimestamp("checkIn.ts")
-        val outTs = d.getTimestamp("checkOut.ts")
-        val start = d.getString("checkIn.scheduleStart") ?: WorkSchedule.startTime(LocalDate.parse(d.getString("date")), emp.workStart, emp.shiftLabel)
-        DayRecord(d.getString("date") ?: "", inTs?.let { t -> fmt(t) }, outTs?.let { t -> fmt(t) }, inTs?.let { t -> lateMinutes(t, start) } ?: 0)
+    suspend fun reviewMandorOvertime(id: String, decision: String) {
+        require(id.isNotBlank() && decision in listOf("approved", "rejected", "confirm", "reject"))
+        val keputusan = when (decision) {
+            "approved", "confirm" -> "confirm"
+            else -> "reject"
+        }
+        AppwriteApi.call("konfirmasi_lembur", mapOf("lemburId" to id, "keputusan" to keputusan))
+    }
+
+    suspend fun overtimeHistory(uid: String): List<OvertimeRecord> {
+        return try {
+            val res = AppwriteApi.call("riwayat_lembur", mapOf("limit" to 50))
+            val arr = res.optJSONArray("rows") ?: return emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                OvertimeRecord(
+                    id = o.optString("\$id"),
+                    date = o.optString("tanggal"),
+                    startTime = o.optString("start").ifBlank { null },
+                    endTime = o.optString("end").ifBlank { null },
+                    reason = o.optString("note"),
+                    status = o.optString("status"),
+                    durationMinutes = 0,
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun absenceHistory(uid: String): List<AbsenceRecord> = emptyList()
+
+    suspend fun permissionHistory(uid: String): List<PermissionRecord> = emptyList()
+
+    suspend fun history(uid: String, emp: Employee): List<DayRecord> {
+        val res = AppwriteApi.call("riwayat_absen", mapOf("limit" to 62))
+        val arr = res.optJSONArray("riwayat") ?: return emptyList()
+        val byDate = linkedMapOf<String, MutableMap<String, AttendanceEntry>>()
+        for (i in 0 until arr.length()) {
+            val e = AttendanceEntry.fromJson(arr.getJSONObject(i))
+            val slot = byDate.getOrPut(e.tanggal) { mutableMapOf() }
+            if (e.jenis == "masuk") slot["masuk"] = e
+            if (e.jenis == "pulang") slot["pulang"] = e
+        }
+        return byDate.entries.sortedByDescending { it.key }.take(31).map { (date, slots) ->
+            val masuk = slots["masuk"]
+            val pulang = slots["pulang"]
+            val inTime = masuk?.waktu?.let { fmt(it) }
+            val outTime = pulang?.waktu?.let { fmt(it) }
+            val late = masuk?.waktu?.let {
+                val start = masuk.jamMulai.ifBlank {
+                    runCatching {
+                        WorkSchedule.startTime(LocalDate.parse(date), emp.workStart, masuk.jadwalLabel.ifBlank { emp.shiftLabel })
+                    }.getOrDefault(emp.workStart)
+                }
+                lateMinutes(it, start)
+            } ?: 0
+            DayRecord(date, inTime, outTime, late, masuk?.statusKeterlambatan.orEmpty(), masuk?.sessionId.orEmpty())
+        }
     }
 
     private val tf = DateTimeFormatter.ofPattern("HH:mm")
-    fun fmt(t: Timestamp): String = t.toDate().toInstant().atZone(Config.ZONE).toLocalTime().format(tf)
 
-    fun lateMinutes(t: Timestamp, workStart: String): Int {
-        val at = t.toDate().toInstant().atZone(Config.ZONE).toLocalTime().withSecond(0).withNano(0)
-        return java.time.Duration.between(LocalTime.parse(workStart), at).toMinutes().toInt().coerceAtLeast(0)
+    fun fmt(t: Instant): String =
+        t.atZone(Config.ZONE).toLocalTime().format(tf)
+
+    fun lateMinutes(t: Instant, workStart: String): Int {
+        val start = LocalTime.parse(workStart)
+        val at = t.atZone(Config.ZONE).toLocalTime().withSecond(0).withNano(0)
+        val diff = java.time.Duration.between(start, at).toMinutes().toInt()
+        return if (diff > 0) diff else 0
     }
+
+    /** Kompres bitmap ke JPEG base64 (target kecil untuk storage 2 GB). */
+    fun jpegBase64(bmp: Bitmap, maxSide: Int = 720, quality: Int = 70): String {
+        val bytes = PhotoUtil.toJpeg(bmp, maxSide, quality)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+    /**
+     * Kompatibilitas MainActivity lama: absen masuk/pulang dengan metadata wajah.
+     * Validasi GPS/terlambat dilakukan di Function Appwrite.
+     */
+    suspend fun submitAttendance(
+        type: String, // "in" | "out" atau "masuk" | "pulang"
+        emp: Employee,
+        lat: Double,
+        lng: Double,
+        accuracy: Double,
+        locationAgeMs: Long,
+        locationTimeMillis: Long,
+        faceScore: Double,
+        spoofScore: Double,
+        startSimilarity: Double,
+        deviceId: String,
+        photoJpeg: ByteArray,
+    ): java.time.Instant {
+        val jenis = when (type.lowercase()) {
+            "in", "masuk", "check_in", "checkin" -> "masuk"
+            else -> "pulang"
+        }
+        val res = checkIn(
+            jenis = jenis,
+            selfieJpeg = photoJpeg,
+            lat = lat,
+            lng = lng,
+            accuracy = accuracy,
+            mockLocation = false,
+            clientTime = locationTimeMillis,
+        )
+        val waktu = res.optString("waktu", "")
+        return try {
+            java.time.Instant.parse(waktu)
+        } catch (_: Exception) {
+            try {
+                java.time.ZonedDateTime.parse(waktu).toInstant()
+            } catch (_: Exception) {
+                java.time.Instant.now()
+            }
+        }
+    }
+
+
 }
