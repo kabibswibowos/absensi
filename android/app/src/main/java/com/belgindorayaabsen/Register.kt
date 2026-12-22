@@ -93,6 +93,9 @@ internal fun RegisterForm(
     onKtpPicked: (Bitmap) -> Unit, onSubmit: () -> Unit, onLogout: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val accountEmail by produceState(initialValue = "") {
+        value = try { Repo.user()?.email.orEmpty() } catch (_: Exception) { "" }
+    }
     var page by remember { mutableIntStateOf(1) }
     var camUri by remember { mutableStateOf<Uri?>(null) }
     var readError by remember { mutableStateOf<String?>(null) }
@@ -152,7 +155,7 @@ internal fun RegisterForm(
 
         if (page == 1) {
         SectionCard("LANGKAH 1 · FOTO KTP") {
-            Text("Akun Google: ${Repo.user?.email ?: ""}", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Akun Google: $accountEmail", color = Muted, style = MaterialTheme.typography.bodySmall)
             if (ktp != null) {
                 Image(
                     ktp.asImageBitmap(), contentDescription = "Foto KTP", contentScale = ContentScale.Fit,
