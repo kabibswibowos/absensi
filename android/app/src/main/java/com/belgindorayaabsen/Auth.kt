@@ -1,4 +1,4 @@
-package com.belgindorayaabsen
+package com.portalbelgindo
 
 import android.app.Activity
 import android.content.Context
@@ -13,15 +13,17 @@ object Auth {
         AppwriteApi.signInWithGoogle(activity)
     }
 
+    fun parseRedirect(uri: Uri?): AppwriteApi.OAuthCallback? =
+        AppwriteApi.parseOAuthRedirect(uri)
+
     /** True jika URI callback OAuth berisi userId+secret dan sesi disimpan. */
     fun handleRedirect(uri: Uri?): Boolean {
         if (uri == null) return false
         return AppwriteApi.handleOAuthRedirect(uri)
     }
 
-    suspend fun completeOAuth(userId: String, secret: String) {
+    suspend fun completeOAuth(userId: String, secret: String): Boolean =
         AppwriteApi.completeOAuthSession(userId, secret)
-    }
 
     suspend fun signOut(context: Context? = null) {
         AppwriteApi.signOut()

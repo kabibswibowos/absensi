@@ -1,8 +1,9 @@
-package com.belgindorayaabsen
+package com.portalbelgindo
 
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,9 +17,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Klien Appwrite berbasis REST (OkHttp).
- * Tidak menyimpan API key admin — hanya cookie/JWT sesi pengguna.
+ * Tidak menyimpan API key admin — hanya secret/token sesi pengguna.
  */
 object AppwriteApi {
+    private const val TAG = "AppwriteApi"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -27,11 +29,12 @@ object AppwriteApi {
         .build()
 
     @Volatile private var appContext: Context? = null
-    /** Session secret dari Appwrite (disimpan di SharedPreferences). */
     @Volatile private var sessionSecret: String? = null
     @Volatile private var cachedUserId: String? = null
     @Volatile private var cachedEmail: String? = null
     @Volatile private var cachedName: String? = null
+    @Volatile var lastAuthError: String? = null
+        private set
 
     private const val PREF = "appwrite_session"
     private const val KEY_SECRET = "secret"
@@ -87,32 +90,35 @@ object AppwriteApi {
             http.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    val errMsg = runCatching { JSONObject(body).optString("message") }.getOrDefault("HTTP ${resp.code}")
+                    Log.w(TAG, "currentUser failed code=${resp.code}: $errMsg")
+                    lastAuthError = "Sesi tidak valid (${resp.code}): $errMsg"
                     if (resp.code == 401) clearSession()
                     return@withContext null
                 }
                 val o = JSONObject(body)
                 val uid = o.optString("\$id").ifBlank { o.optString("id") }
+                if (uid.isBlank()) {
+                    lastAuthError = "Respons akun kosong."
+                    return@withContext null
+                }
                 val email = o.optString("email").ifBlank { null }
                 val name = o.optString("name").ifBlank { null }
-                cachedUserId = uid
-                cachedEmail = email
-                cachedName = name
+                lastAuthError = null
+                saveSession(secret, uid, email, name)
                 UserInfo(uid, email, name)
             }
-        } catch (_: Exception) {
-            null
+        } catch (e: Exception) {
+            Log.w(TAG, "currentUser exception", e)
+            lastAuthError = "Gagal menghubungi server akun: ${e.message}"
+            cachedUserId?.let { UserInfo(it, cachedEmail, cachedName) }
         }
     }
 
-    suspend fun uid(): String? = currentUser()?.id ?: cachedUserId
+    suspend fun uid(): String? = currentUser()?.id
 
-    /**
-     * Login Google lewat OAuth2 browser.
-     * Setelah redirect, Appwrite menyetel cookie; kita ambil sesi lewat createSession dari deep link.
-     * Alur: buka URL OAuth → user pilih Google → callback app → tukar userId+secret.
-     */
     suspend fun signInWithGoogle(activity: Activity) = withContext(Dispatchers.Main) {
-        // URL OAuth Appwrite (success/failure = deep link Manifest)
+        lastAuthError = null
         val success = Uri.encode(Config.OAUTH_SUCCESS)
         val failure = Uri.encode(Config.OAUTH_FAILURE)
         val url =
@@ -121,49 +127,81 @@ object AppwriteApi {
         CustomTabsIntent.Builder().build().launchUrl(activity, Uri.parse(url))
     }
 
-    /** Dipanggil dari MainActivity saat deep link OAuth kembali (userId & secret). */
-    suspend fun completeOAuthSession(userId: String, secret: String) = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("userId", userId)
-            .put("secret", secret)
-            .toString()
-            .toRequestBody(jsonType)
-        val req = Request.Builder()
-            .url("${Config.APPWRITE_ENDPOINT}/account/sessions/token")
-            .header("X-Appwrite-Project", Config.APPWRITE_PROJECT)
-            .header("Content-Type", "application/json")
-            .post(body)
-            .build()
-        http.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw AppwriteApiException(
-                    JSONObject(text.ifBlank { "{}" }).optString("message", "OAuth gagal (${resp.code})"),
-                    resp.code,
-                )
-            }
-            val o = JSONObject(text)
-            val sessionSecret = o.optString("secret").ifBlank {
-                o.optString("\$id") // fallback
-            }
-            // Ambil profil
-            val session = o.optString("secret").ifBlank { secret }
-            saveSession(session, userId, null, null)
-            // refresh account
-            currentUser()
-            Unit
+    suspend fun completeOAuthSession(userId: String, secret: String): Boolean = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || secret.isBlank()) {
+            lastAuthError = "Parameter OAuth tidak lengkap."
+            return@withContext false
         }
+        // Coba tukar token menjadi sesi baru bila endpoint tersedia; jika gagal, verifikasi langsung secret sebagai sesi.
+        val exchanged = try {
+            val body = JSONObject()
+                .put("userId", userId)
+                .put("secret", secret)
+                .toString()
+                .toRequestBody(jsonType)
+            val req = Request.Builder()
+                .url("${Config.APPWRITE_ENDPOINT}/account/sessions/token")
+                .header("X-Appwrite-Project", Config.APPWRITE_PROJECT)
+                .header("Content-Type", "application/json")
+                .post(body)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    val o = JSONObject(text.ifBlank { "{}" })
+                    val sessionSecret = o.optString("secret").ifBlank { o.optString("\$id") }
+                    if (sessionSecret.isNotBlank()) {
+                        saveSession(sessionSecret, userId, null, null)
+                        true
+                    } else false
+                } else {
+                    Log.d(TAG, "sessions/token fallback code=${resp.code}: $text")
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "sessions/token fallback exception", e)
+            false
+        }
+
+        if (!exchanged) {
+            saveSession(secret, userId, null, null)
+        }
+        val verified = currentUser()
+        if (verified == null) {
+            clearSession()
+            if (lastAuthError == null) lastAuthError = "Gagal memverifikasi sesi OAuth."
+            return@withContext false
+        }
+        true
     }
 
-    /** Jika deep link hanya mengembalikan sesi lewat cookie tidak tersedia di mobile —
-     *  fallback: buat anonymous tidak dipakai; user harus login ulang.
-     *  Untuk Appwrite Android resmi, session secret ada di query callback. */
-    fun handleOAuthRedirect(uri: Uri): Boolean {
-        val userId = uri.getQueryParameter("userId") ?: uri.getQueryParameter("user")
+    data class OAuthCallback(val userId: String, val secret: String, val error: String?)
+
+    fun parseOAuthRedirect(uri: Uri?): OAuthCallback? {
+        if (uri == null) return null
+        val err = uri.getQueryParameter("error") ?: uri.getQueryParameter("failure")
+        val userId = uri.getQueryParameter("userId")
+            ?: uri.getQueryParameter("user")
+            ?: uri.getQueryParameter("project")
         val secret = uri.getQueryParameter("secret")
-        if (userId.isNullOrBlank() || secret.isNullOrBlank()) return false
-        // simpan dulu; complete di coroutine
-        saveSession(secret, userId, null, null)
+            ?: uri.getQueryParameter("session")
+            ?: uri.getQueryParameter("token")
+        if (err == null && userId.isNullOrBlank() && secret.isNullOrBlank()) return null
+        return OAuthCallback(userId.orEmpty(), secret.orEmpty(), err)
+    }
+
+    fun handleOAuthRedirect(uri: Uri): Boolean {
+        val cb = parseOAuthRedirect(uri) ?: return false
+        if (!cb.error.isNullOrBlank()) {
+            lastAuthError = "OAuth gagal: ${cb.error}"
+            return false
+        }
+        if (cb.userId.isBlank() || cb.secret.isBlank()) {
+            lastAuthError = "Callback OAuth tidak menyertakan userId/secret."
+            return false
+        }
+        saveSession(cb.secret, cb.userId, null, null)
         return true
     }
 
@@ -181,6 +219,7 @@ object AppwriteApi {
             } catch (_: Exception) {
             }
         }
+        lastAuthError = null
         clearSession()
     }
 
@@ -201,7 +240,6 @@ object AppwriteApi {
                     else -> bodyJson.put(k, v.toString())
                 }
             }
-            // Execution via REST
             val execBody = JSONObject()
                 .put("body", bodyJson.toString())
                 .put("async", false)
