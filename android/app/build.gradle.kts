@@ -17,22 +17,23 @@ android {
     }
 
     val ksFile = System.getenv("KEYSTORE_FILE")
+    val ksPassword = System.getenv("KEYSTORE_PASSWORD")
 
-    if (ksFile != null) {
-        signingConfigs {
+    signingConfigs {
+        if (!ksFile.isNullOrBlank() && !ksPassword.isNullOrBlank()) {
             create("release") {
                 storeFile = file(ksFile)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                storePassword = ksPassword
                 keyAlias = "absensi"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                keyPassword = ksPassword
             }
         }
     }
 
     buildTypes {
         release {
-            if (ksFile != null) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
             }
             isMinifyEnabled = false
             proguardFiles(
