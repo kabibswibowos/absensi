@@ -132,7 +132,7 @@ private fun AppRoot(activity: Activity) {
     var history by remember { mutableStateOf<List<DayRecord>>(emptyList()) }
     var permissionHistory by remember { mutableStateOf<List<PermissionRecord>>(emptyList()) }
     var overtimeHistory by remember { mutableStateOf<List<OvertimeRecord>>(emptyList()) }
-    var overtimeToday by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    var overtimeToday by remember { mutableStateOf?>(null) }
     var pendingLoc by remember { mutableStateOf<PendingLocation?>(null) }
     var draft by remember { mutableStateOf(Draft()) }
     var showFaceConsent by remember { mutableStateOf(false) }
@@ -256,7 +256,7 @@ private fun AppRoot(activity: Activity) {
                 ).filter { row -> row.values.any { it.toString().isNotBlank() } },
                 "registrationConsent" to draft.registrationConsent,
                 "registrationConsentAt" to java.time.Instant.now().toString(),
-                "ktpPhoto" to ktpPath, "position" to "", "status" to "pending",
+                "position" to "", "status" to "pending",
                 "workStart" to "08:00", "workEnd" to "16:00", "deviceId" to androidId()
             ))
             ktpImage = null
@@ -713,10 +713,10 @@ private fun HomeScreen(
     var calendarMonth by remember { mutableStateOf(LocalDate.now(Config.ZONE).withDayOfMonth(1)) }
     var selectedCalendarDate by remember { mutableStateOf(LocalDate.now(Config.ZONE)) }
     val calendarYear = calendarMonth.year
-    var holidayRows by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var holidayRows by remember { mutableStateOf<List>>(emptyList()) }
     var calendarLoading by remember { mutableStateOf(false) }
     var calendarError by remember { mutableStateOf<String?>(null) }
-    var mandorRows by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var mandorRows by remember { mutableStateOf<List>>(emptyList()) }
     var mandorLoading by remember { mutableStateOf(false) }
     var mandorActionId by remember { mutableStateOf<String?>(null) }
     var mandorMessage by remember { mutableStateOf<String?>(null) }
@@ -1062,7 +1062,7 @@ private fun EmployeeMonthlyCalendar(
     emp: Employee,
     month: LocalDate,
     selectedDate: LocalDate,
-    rows: List<Map<String, Any?>>,
+    rows: List>,
     loading: Boolean,
     error: String?,
     onPreviousMonth: () -> Unit,
