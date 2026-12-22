@@ -24,6 +24,14 @@ import kotlinx.coroutines.launch
 class Main : ComponentActivity() {
     private var uri: Uri? = null
     private var ktp: String? = null
+    private var jenisAbsen: String? = null
+    private lateinit var fn: Functions
+    private lateinit var hasilTv: TextView
+    private fun ambilFoto() {
+        val u = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues()) ?: return
+        uri = u
+        kamera.launch(u)
+    }
     private lateinit var fotoInfo: TextView
     private val kamera = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val u = uri ?: return@registerForActivityResult
@@ -36,7 +44,19 @@ class Main : ComponentActivity() {
             val out = ByteArrayOutputStream()
             b.compress(Bitmap.CompressFormat.JPEG, 75, out)
             ktp = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            fotoInfo.text = "Foto KTP siap"
+            val j = jenisAbsen
+            if (j != null) {
+                jenisAbsen = null
+                val foto = ktp; ktp = null
+                lifecycleScope.launch {
+                    hasilTv.text = "Mengirim absen..."
+                    try {
+                        val body = JSONObject().put("aksi", "absen").put("jenis", j).put("fotoBase64", foto).toString()
+                        val r = fn.createExecution("api", body, method = ExecutionMethod.POST)
+                        hasilTv.text = "Kode ${r.responseStatusCode}\n${r.responseBody}"
+                    } catch (e: Exception) { hasilTv.text = "Gagal: ${e.message}" }
+                }
+            } else fotoInfo.text = "Foto KTP siap"
         }
         contentResolver.delete(u, null, null)
     }
@@ -54,7 +74,9 @@ class Main : ComponentActivity() {
                 .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build())
         }
         val account = Account(client)
+        fn = Functions(client)
         val hasil = TextView(this).apply { textSize = 16f; setTextIsSelectable(true) }
+        hasilTv = hasil
         val layar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 120, 48, 48) }
         fun tombol(teks: String, aksi: suspend () -> Unit) = layar.addView(Button(this).apply {
             text = teks
@@ -79,6 +101,12 @@ class Main : ComponentActivity() {
         }
         tombol("Konfirmasi HADIR interview", jawab("attending"))
         tombol("Tidak bisa hadir interview", jawab("cannot_attend"))
+        tombol("Absen MASUK (selfie)") { jenisAbsen = "masuk"; ambilFoto() }
+        tombol("Absen PULANG (selfie)") { jenisAbsen = "pulang"; ambilFoto() }
+        tombol("Riwayat absen") {
+            val r = fn.createExecution("api", "{\"aksi\":\"riwayat\"}", method = ExecutionMethod.POST)
+            hasil.text = "Kode ${r.responseStatusCode}\n${r.responseBody}"
+        }
         tombol("Keluar") {
             account.deleteSession("current")
             hasil.text = "Sudah keluar"
