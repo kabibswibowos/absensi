@@ -1,4 +1,4 @@
-package com.portalbelgindo
+package com.belgindorayaabsen
 
 import android.app.Activity
 import android.content.Context

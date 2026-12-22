@@ -1,4 +1,4 @@
-package com.portalbelgindo
+package com.belgindorayaabsen
 
 import android.app.Activity
 import android.content.Context
@@ -132,7 +132,6 @@ object AppwriteApi {
             lastAuthError = "Parameter OAuth tidak lengkap."
             return@withContext false
         }
-        // Coba tukar token menjadi sesi baru bila endpoint tersedia; jika gagal, verifikasi langsung secret sebagai sesi.
         val exchanged = try {
             val body = JSONObject()
                 .put("userId", userId)

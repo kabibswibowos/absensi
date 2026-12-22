@@ -1,4 +1,4 @@
-package com.portalbelgindo
+package com.belgindorayaabsen
 
 import java.time.Instant
 
@@ -6,12 +6,10 @@ import android.Manifest
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.ByteArrayOutputStream
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -53,12 +51,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
-    private val oauthUris = mutableStateListOf<Uri>()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Auth.init(this)
-        intent?.data?.let { oauthUris.add(it) }
         // Biarkan Android menangani inset sistem. Konten Compose tidak boleh menggambar
         // di bawah jam, ikon sinyal, baterai, maupun navigation bar.
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -74,13 +68,7 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize().statusBarsPadding()) { AppRoot(this, oauthUris) } } }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        intent.data?.let { oauthUris.add(it) }
+        setContent { MaterialTheme { Surface(Modifier.fillMaxSize().statusBarsPadding()) { AppRoot(this) } } }
     }
 }
 
@@ -109,7 +97,7 @@ private fun hasCore(ctx: Context) = listOf(Manifest.permission.CAMERA, Manifest.
     .all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 
 @Composable
-private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
+private fun AppRoot(activity: Activity) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { Auth.init(ctx) }
     val scope = rememberCoroutineScope()
@@ -160,7 +148,9 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
             val k = res.data
             ktpImage = res.upright
             ktpWarnings = k.warnings
+            // isi dari KTP hanya untuk bagian yang terbaca; yang tidak terbaca dibiarkan seperti sebelumnya
             ktpRaw = res.rawText
+            // KTP menjadi sumber utama: kolom yang terbaca MENIMPA isian sebelumnya
             draft = draft.copy(
                 nik = k.nik.ifBlank { draft.nik },
                 name = if (k.name.isNotBlank()) NameFmt.title(k.name) else draft.name,
@@ -190,17 +180,10 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
 
     suspend fun refresh() {
         val u = Repo.user()
-        if (u == null) {
-            screen = Screen.Login
-            AppwriteApi.lastAuthError?.let { err ->
-                if (err.contains("tidak valid", true) || err.contains("gagal", true)) {
-                    notice = err
-                }
-            }
-            return
-        }
+        if (u == null) { screen = Screen.Login; return }
         try {
             office = Repo.office()
+            // Tombstone penolakan lama diabaikan; pendaftar yang dokumen employees-nya sudah dihapus dapat mendaftar ulang.
             val e = Repo.employee(u.uid)
             Reminders.setUid(ctx, u.uid)
             when {
@@ -212,45 +195,18 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
                 else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
             }
         } catch (e: Exception) {
+            // Kegagalan baca server bukan kegagalan autentikasi; sesi Appwrite tetap dijaga.
             notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
         }
     }
-
-    LaunchedEffect(oauthUris.size) {
-        if (oauthUris.isEmpty()) return@LaunchedEffect
-        val uri = oauthUris.removeAt(0)
-        val cb = Auth.parseRedirect(uri) ?: return@LaunchedEffect
-        busy = true
-        try {
-            if (!cb.error.isNullOrBlank()) {
-                notice = "Login Google dibatalkan/gagal: ${cb.error}"
-                screen = Screen.Login
-            } else if (cb.userId.isNotBlank() && cb.secret.isNotBlank()) {
-                val ok = Auth.completeOAuth(cb.userId, cb.secret)
-                if (ok) {
-                    refresh()
-                } else {
-                    notice = AppwriteApi.lastAuthError ?: "Sesi login Google tidak dapat diverifikasi."
-                    screen = Screen.Login
-                }
-            } else {
-                refresh()
-            }
-        } finally {
-            busy = false
-        }
-    }
-
     LaunchedEffect(Unit) {
-        if (oauthUris.isEmpty()) refresh()
-    }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (screen !is Screen.Loading && screen !is Screen.Login) {
-            scope.launch { refresh() }
+        val data = activity.intent?.data
+        if (Auth.handleRedirect(data)) {
+            // sesi dari deep link OAuth
         }
+        refresh()
     }
-
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
     LaunchedEffect(screen) {
         if (screen is Screen.Pending || screen is Screen.Invited || screen is Screen.FaceReady || screen is Screen.Rejected) {
             while (true) {
@@ -273,11 +229,9 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
         busy = true
         try {
             Auth.signInWithGoogle(activity)
-        } catch (e: Exception) {
-            notice = "Login Google gagal: ${e.message}"
-        } finally {
-            busy = false
-        }
+            refresh()
+        } catch (e: Exception) { notice = "Login Google gagal: ${e.message}" }
+        busy = false
     }
 
     fun submitRegistration() = scope.launch {
@@ -334,6 +288,8 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
     }
 
     fun startAttendance(mode: Mode, emp: Employee) = scope.launch {
+        // Status masuk/pulang dan jam kerja diputuskan backend memakai tanggal/waktu server.
+        // Pemeriksaan lokal hanya untuk tampilan; tidak dipakai sebagai keputusan akhir.
         if (emp.deviceId.isNotBlank() && emp.deviceId != androidId()) { notice = "Akun ini terdaftar pada perangkat lain. Hubungi HR (${office.hrContact}) untuk memindahkan perangkat."; return@launch }
         busy = true
         try {
@@ -349,6 +305,8 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
                 notice = "Akurasi GPS rendah (${loc.accuracy.roundToInt()} m). Pindah ke area terbuka lalu coba lagi."; return@launch
             }
             val dist = Geo.distanceM(loc.latitude, loc.longitude, office.lat, office.lng)
+            // Absen pulang boleh dilakukan setelah karyawan meninggalkan area kantor.
+            // GPS tetap direkam dan diperiksa akurasi serta kesegarannya.
             if (mode == Mode.CHECK_IN && dist > office.radiusM) {
                 notice = "Anda berada ${dist.roundToInt()} m dari kantor. Absen masuk hanya bisa dalam radius ${office.radiusM.roundToInt()} m."; return@launch
             }
@@ -377,7 +335,7 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
                             val masterPath = "master/${u.uid}_${java.util.UUID.randomUUID()}.jpg"
                             var masterUploaded = false
                             try {
-                                val _masterB64 = SupabaseStorage.toBase64(r.photo)
+                                /* master photo dikirim base64 di registerFace */ val _masterB64 = SupabaseStorage.toBase64(r.photo)
                                 masterUploaded = true
                                 Repo.registerFace(u.uid, r.embeddings.flatMap { it.toList() }, _masterB64, r.spoofScore.toDouble())
                                 refresh()
@@ -410,9 +368,14 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
                 else -> null
             }
             if (fail != null) {
+                // Verifikasi ditolak: tampilkan alasan saja. Foto tidak diunggah
+                // dan tidak dibuatkan dokumen riwayat percobaan.
                 floatingNotice = fail
                 return@launch
             }
+            // Foto hanya dikirim setelah verifikasi wajah lolos. Backend memvalidasi ulang
+            // akun, perangkat, GPS, jadwal, skor, dan status absensi sebelum menyimpan foto/data.
+            // Perangkat kosong akan diikat backend secara atomik hanya jika absensi berhasil.
             val jpeg = SupabaseStorage.toJpeg(r.photo)
             val ts = Repo.submitAttendance(
                 type = type,
@@ -440,6 +403,7 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
             if (mode == Mode.REGISTER) {
                 notice = "Pendaftaran wajah gagal: ${e.message ?: "silakan coba kembali."}"
             } else if (homeEmp != null) {
+                // Periksa dokumen attendance dari SERVER sebelum meminta pengguna mencoba lagi.
                 val latest = try { Repo.today(homeEmp.uid) } catch (_: Exception) { null }
                 val savedAt = when (mode) {
                     Mode.CHECK_IN -> latest?.checkIn?.waktu
@@ -468,6 +432,7 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
         } finally { busy = false }
     }
 
+    // ---------- Tampilan ----------
     val cap = capture
     if (cap != null) {
         FaceCaptureScreen(
@@ -522,14 +487,14 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
                         if (category == "Datang Terlambat") {
                             val latePhoto = photo?.let {
                                 val path = "late_permissions/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                uploadedAttachmentPath = path; path
+                                uploadedAttachmentPath = path; path  // foto lampiran: path lokal; upload Appwrite via Function tahap izin penuh
                             }
                             Repo.submitLatePermission(s.emp.uid, s.emp, startDate, reason, requestedTime ?: "", latePhoto)
                             notice = "Pengajuan datang terlambat berhasil dikirim dan menunggu pemeriksaan HRD."
                         } else {
                             val photoPath = photo?.let {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                uploadedAttachmentPath = path; path
+                                uploadedAttachmentPath = path; path  // foto lampiran: path lokal; upload Appwrite via Function tahap izin penuh
                             }
                             Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
@@ -554,6 +519,7 @@ private fun AppRoot(activity: Activity, oauthUris: MutableList<Uri>) {
     notice?.let { AlertDialog(onDismissRequest = { notice = null }, confirmButton = { TextButton({ notice = null }) { Text("OK") } }, text = { Text(it) }) }
 }
 
+/** Terima 17-08-1990, 17/08/1990, atau 1990-08-17; kembalikan yyyy-MM-dd atau null. */
 internal fun normBirth(s: String): String? {
     val t = s.trim().replace('/', '-').replace('.', '-')
     val a = Regex("""(\d{4})-(\d{1,2})-(\d{1,2})""").matchEntire(t)
@@ -565,6 +531,7 @@ internal fun normBirth(s: String): String? {
     }
     return try { java.time.LocalDate.of(y.toInt(), m.toInt(), d.toInt()).toString() } catch (e: Exception) { null }
 }
+
 
 internal val Navy = androidx.compose.ui.graphics.Color(0xFF102A43)
 internal val Ink = androidx.compose.ui.graphics.Color(0xFF243B53)
@@ -788,6 +755,8 @@ private fun HomeScreen(
     }
     val inTs = today?.checkIn?.waktu
     val outTs = today?.checkOut?.waktu
+    // Evaluasi jam pulang memakai zona waktu kantor (Asia/Jakarta). UI diperbarui
+    // berkala agar tombol lembur baru muncul setelah jadwal pulang terlewati.
     var currentTime by remember { mutableStateOf(LocalTime.now(Config.ZONE)) }
     var liveOvertime by remember(overtimeToday?.get("id") ?: overtimeToday?.get("status")) { mutableStateOf(overtimeToday) }
     LaunchedEffect(emp.uid) {
@@ -845,6 +814,7 @@ private fun HomeScreen(
                     icon = { Text("⌂", style = MaterialTheme.typography.titleLarge) }, label = { Text("Beranda") })
                 NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 },
                     icon = { Text("▤", style = MaterialTheme.typography.titleLarge) }, label = { Text("Riwayat") })
+                // Tombol ABSEN adalah item ketiga pada menu bawah, bukan tombol di konten Beranda.
                 NavigationBarItem(selected = false, enabled = outTs == null && !clockOutLocked,
                     onClick = { if (inTs == null) onIn() else onOut() },
                     icon = {
@@ -940,6 +910,8 @@ private fun HomeScreen(
                     run {
                         val otStatus = liveOvertime?.get("status")?.toString() ?: "none"
                         val showOvertimePrompt = afterWorkEnd && outTs == null && otStatus !in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed")
+                        // Kartu lembur tidak ditampilkan sebelum jam pulang. Setelah jam pulang,
+                        // karyawan memilih Absen Pulang atau mulai Lembur.
                         if (showOvertimePrompt || otStatus in listOf("pending", "approved", "active", "completed", "hr_pending", "completed_pending_hr", "hr_confirmed", "completed_hr_confirmed")) {
                             Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFFFFF7E8)), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFFE9C46A))) {
                                 Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1206,7 +1178,7 @@ private fun UnifiedRequestDialog(
     var reason by remember { mutableStateOf("") }
     var startDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
     var endDate by remember { mutableStateOf(LocalDate.now(Config.ZONE).toString()) }
-    var requestedTime by remember { mutableStateOf("") }
+    var requestedTime by remember { mutableStateOf("") }          // kosong sampai karyawan mengisi
     var photo by remember { mutableStateOf<ByteArray?>(null) }
     var photoLabel by remember { mutableStateOf("Belum ada foto (opsional)") }
     var camUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -1216,6 +1188,7 @@ private fun UnifiedRequestDialog(
         val d = try { LocalDate.parse(initial) } catch (_: Exception) { LocalDate.now(Config.ZONE) }
         DatePickerDialog(ctx, { _, y, m, day -> update(LocalDate.of(y, m + 1, day).toString()) }, d.year, d.monthValue - 1, d.dayOfMonth).show()
     }
+    /** Foto pendukung selalu dikompres agar <= 2 MB. */
     fun accept(bmp: Bitmap?) {
         if (bmp == null) { photoLabel = "Gambar tidak dapat dibaca"; return }
         val bytes = ImageUtil.compressJpeg(bmp, maxBytes)
