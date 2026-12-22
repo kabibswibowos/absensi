@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    // google-services dihapus — auth & data memakai Appwrite
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -13,8 +13,8 @@ android {
         applicationId = "com.belgindorayaabsen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.5.0-appwrite"
+        versionCode = 19
+        versionName = "1.4.11"
     }
 
     val ksFile = System.getenv("KEYSTORE_FILE")
@@ -58,9 +58,15 @@ android {
 }
 
 dependencies {
-    // Appwrite (pengganti Firebase Auth / Firestore / Functions)
-    
-    // Google Credentials (opsional; OAuth utama lewat Appwrite)
+    // Firebase
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-functions")
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("io.appwrite:sdk-for-android:11.4.0")
+
+    // Google Credentials
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
@@ -96,11 +102,9 @@ dependencies {
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("androidx.browser:browser:1.8.0")
 
     // QR / Barcode
     implementation("com.google.zxing:core:3.5.3")

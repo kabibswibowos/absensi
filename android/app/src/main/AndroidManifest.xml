@@ -43,20 +43,10 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <!-- Callback OAuth Appwrite (Google login) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="appwrite-callback-6b28d1ee00115d5b8027"
-                    android:host="auth" />
             </intent-filter>
         </activity>
 
@@ -70,7 +60,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- FCM dihapus: notifikasi Mandor lewat Appwrite tahap lanjut -->
+        <!-- Firebase Cloud Messaging untuk notifikasi HR/Mandor -->
+        <service
+            android:name=".HrMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- Pengingat absensi -->
         <receiver
@@ -83,5 +80,13 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <activity android:name="io.appwrite.views.CallbackActivity" android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="appwrite-callback-6b28d1ee00115d5b8027" />
+        </intent-filter>
+    </activity>
     </application>
 </manifest>
