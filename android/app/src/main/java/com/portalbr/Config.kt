@@ -4,9 +4,6 @@ import java.time.DayOfWeek
 import java.time.ZoneId
 
 object Config {
-    /** Web client ID dari Firebase Console > Authentication > Google (lihat README). */
-    const val WEB_CLIENT_ID = "892028468317-4dkuld9k0fihr3e4t865r9imobqv4ao6.apps.googleusercontent.com"
-
     const val SUPABASE_URL = "https://hxklalphvqoogynlsgks.supabase.co"
     const val SUPABASE_KEY = "sb_publishable_6TDXmPzXYCdrdoLAqBvStA_n6iVpXjA" // kunci publik (aman di app)
     const val BUCKET = "absensi"
