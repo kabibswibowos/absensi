@@ -26,9 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.google.zxing.BarcodeFormat
@@ -196,10 +195,9 @@ private fun AppRoot(activity: Activity) {
         val u = Repo.loadUser()
         if (u == null) { screen = Screen.Login; return }
         try {
-            // Profil adalah sumber status login. Jangan gagalkan login hanya karena
-            // endpoint konfigurasi kantor belum ter-deploy pada Function lama.
+            office = Repo.office()
+            // Tombstone penolakan lama diabaikan; pendaftar yang dokumen employees-nya sudah dihapus dapat mendaftar ulang.
             val e = Repo.employee(u.uid)
-            office = runCatching { Repo.office() }.getOrElse { OfficeConfig() }
             Reminders.setUid(ctx, u.uid)
             when {
                 e == null -> { draft = draft.copy(name = draft.name.ifBlank { u.displayName ?: "" }); screen = Screen.Register }
@@ -210,8 +208,8 @@ private fun AppRoot(activity: Activity) {
                 else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
             }
         } catch (e: Exception) {
-            // A server read failure is not an authentication failure. Keep the
-            // current screen/session; only a null Appwrite user may route to Login.
+            // A Firestore read failure is not an authentication failure. Keep the
+            // current screen/session; only a null Firebase user may route to Login.
             notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
         }
     }
@@ -264,7 +262,7 @@ private fun AppRoot(activity: Activity) {
                     mapOf("company" to draft.work3Company.trim(), "position" to draft.work3Position.trim(), "duration" to draft.work3Duration.trim(), "exitYear" to draft.work3ExitYear.trim(), "reason" to draft.work3Reason.trim())
                 ).filter { row -> row.values.any { it.toString().isNotBlank() } },
                 "registrationConsent" to draft.registrationConsent,
-                "ktpBase64" to android.util.Base64.encodeToString(PhotoStorage.toJpeg(ktp, 1280, 80), android.util.Base64.NO_WRAP), "position" to "", "status" to "pending",
+                "ktpBase64" to android.util.Base64.encodeToString(SupabaseStorage.toJpeg(ktp, 1280, 80), android.util.Base64.NO_WRAP), "position" to "", "status" to "pending",
                 "workStart" to "08:00", "workEnd" to "16:00", "deviceId" to androidId()
             ))
             ktpImage = null
@@ -340,11 +338,18 @@ private fun AppRoot(activity: Activity) {
                             notice = "Masa pendaftaran wajah dari HR sudah berakhir atau belum dibuka. Periksa kembali status undangan."
                             refresh()
                         } else {
-                            val masterJpeg = PhotoStorage.toJpeg(r.photo)
-                            val masterBase64 = android.util.Base64.encodeToString(masterJpeg, android.util.Base64.NO_WRAP)
-                            Repo.registerFace(u.uid, r.embeddings.flatMap { it.toList() }, masterBase64, r.spoofScore.toDouble())
-                            refresh()
-                            notice = "Pendaftaran wajah berhasil. Silakan kembali/temui HR untuk penetapan jabatan dan aktivasi akun."
+                            val masterPath = "master/${u.uid}_${java.util.UUID.randomUUID()}.jpg"
+                            var masterUploaded = false
+                            try {
+                                SupabaseStorage.upload(masterPath, SupabaseStorage.toJpeg(r.photo))
+                                masterUploaded = true
+                                Repo.registerFace(u.uid, r.embeddings.flatMap { it.toList() }, masterPath, r.spoofScore.toDouble())
+                                refresh()
+                                notice = "Pendaftaran wajah berhasil. Silakan kembali/temui HR untuk penetapan jabatan dan aktivasi akun."
+                            } catch (e: Exception) {
+                                if (masterUploaded) try { Repo.cleanupUnreferencedPhoto(masterPath) } catch (_: Exception) { }
+                                throw e
+                            }
                         }
                     }
                 }
@@ -377,7 +382,7 @@ private fun AppRoot(activity: Activity) {
             // Foto hanya dikirim setelah verifikasi wajah lolos. Backend memvalidasi ulang
             // akun, perangkat, GPS, jadwal, skor, dan status absensi sebelum menyimpan foto/data.
             // Perangkat kosong akan diikat backend secara atomik hanya jika absensi berhasil.
-            val jpeg = PhotoStorage.toJpeg(r.photo)
+            val jpeg = SupabaseStorage.toJpeg(r.photo)
             val ts = Repo.submitAttendance(
                 type = type,
                 emp = emp,
@@ -490,14 +495,14 @@ private fun AppRoot(activity: Activity) {
                         if (category == "Datang Terlambat") {
                             val latePhoto = photo?.let {
                                 val path = "late_permissions/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = fileId; fileId
+                                SupabaseStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = path; path
                             }
                             Repo.submitLatePermission(s.emp.uid, s.emp, startDate, reason, requestedTime ?: "", latePhoto)
                             notice = "Pengajuan datang terlambat berhasil dikirim dan menunggu pemeriksaan HRD."
                         } else {
                             val photoPath = photo?.let {
                                 val path = "absences/${LocalDate.now(Config.ZONE).toString().take(7)}/${s.emp.uid}_${System.currentTimeMillis()}.jpg"
-                                val fileId = PhotoStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = fileId; fileId
+                                SupabaseStorage.uploadDocument(path, it, "image/jpeg"); uploadedAttachmentPath = path; path
                             }
                             Repo.submitAbsence(s.emp.uid, s.emp, startDate, endDate, reason, category, photoPath)
                             notice = "Pengajuan $category berhasil dikirim dan menunggu pemeriksaan HRD."
@@ -536,14 +541,6 @@ internal fun normBirth(s: String): String? {
 }
 
 
-internal fun ageFromBirth(value: String, today: LocalDate = LocalDate.now(Config.ZONE)): Int? {
-    val iso = normBirth(value) ?: return null
-    return runCatching {
-        val born = LocalDate.parse(iso)
-        if (born.isAfter(today)) null else java.time.Period.between(born, today).years
-    }.getOrNull()
-}
-
 internal val Navy = androidx.compose.ui.graphics.Color(0xFF102A43)
 internal val Ink = androidx.compose.ui.graphics.Color(0xFF243B53)
 internal val Muted = androidx.compose.ui.graphics.Color(0xFF627D98)
@@ -554,11 +551,13 @@ internal val Line = androidx.compose.ui.graphics.Color(0xFFE3E8EE)
 internal val AmberPale = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 
 @Composable
-internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
+internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN", onLogo: (() -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        Surface(color = Navy, shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp), modifier = Modifier.size(42.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text("◷", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineMedium) }
-        }
+        Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.logo_br),
+            contentDescription = if (onLogo != null) "Buka menu" else "Portal BR",
+            modifier = Modifier.size(48.dp).then(if (onLogo != null) Modifier.clickable { onLogo() } else Modifier)
+        )
         Column {
             Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
@@ -757,23 +756,33 @@ private fun HomeScreen(
     }
     var notices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var noticeStatus by remember { mutableStateOf<String?>(null) }
-    var selectedNotice by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    val noticePrefs = remember(emp.uid) { ctx.getSharedPreferences("portalbr_notice_read_${emp.uid}", android.content.Context.MODE_PRIVATE) }
-    var readNoticeIds by remember(emp.uid) { mutableStateOf(noticePrefs.getStringSet("read_ids", emptySet())?.toSet() ?: emptySet()) }
-    fun noticeId(n: Map<String, Any?>): String = (n["\u0024id"] ?: n["id"] ?: "${n["waktu"]}|${n["judul"]}").toString()
-    val unreadNoticeCount = notices.count { noticeId(it) !in readNoticeIds }
     var gpsBusy by remember { mutableStateOf(false) }
-    var gpsDragX by remember { mutableFloatStateOf(0f) }
-    var gpsDragY by remember { mutableFloatStateOf(0f) }
     val gpsScope = rememberCoroutineScope()
+    val notifPrefs = remember { ctx.getSharedPreferences("notif", android.content.Context.MODE_PRIVATE) }
+    var dibaca by remember { mutableStateOf(notifPrefs.getStringSet("dibaca", emptySet())!!.toSet()) }
+    var dibuka by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    fun kunciNotif(n: Map<String, Any?>) = "${n["waktu"]}|${n["judul"]}"
+    val belumDibaca = notices.count { kunciNotif(it) !in dibaca }
+    var fabX by remember { mutableStateOf(0f) }
+    var fabY by remember { mutableStateOf(0f) }
+    val layar = androidx.compose.ui.platform.LocalConfiguration.current
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 3) {
-            noticeStatus = "Memuat…"
-            noticeStatus = try {
-                notices = Repo.notifications()
-                if (notices.isEmpty()) "Belum ada pemberitahuan." else null
-            } catch (e: Exception) { "Pemberitahuan gagal dimuat: ${e.message}" }
-        }
+        if (notices.isEmpty()) noticeStatus = "Memuat…"
+        noticeStatus = try {
+            notices = Repo.notifications()
+            if (notices.isEmpty()) "Belum ada pemberitahuan." else null
+        } catch (e: Exception) { "Pemberitahuan gagal dimuat: ${e.message}" }
+    }
+    dibuka?.let { n ->
+        AlertDialog(onDismissRequest = { dibuka = null },
+            title = { Text(n["judul"].toString()) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(n["waktu"].toString().take(16).replace("T", " · "), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(n["isi"].toString())
+                }
+            },
+            confirmButton = { TextButton(onClick = { dibuka = null }) { Text("Tutup") } })
     }
     fun refreshGps() {
         if (gpsBusy) return
@@ -856,24 +865,20 @@ private fun HomeScreen(
     Scaffold(
         containerColor = Warm,
         floatingActionButton = {
-            if (selectedTab == 0) {
-                FloatingActionButton(
-                    onClick = { refreshGps() },
-                    modifier = Modifier
-                        .offset { IntOffset(gpsDragX.roundToInt(), gpsDragY.roundToInt()) }
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                gpsDragX += dragAmount.x
-                                gpsDragY += dragAmount.y
-                            }
-                        },
-                    containerColor = Teal,
-                    contentColor = androidx.compose.ui.graphics.Color.White
-                ) {
-                    Text(if (gpsBusy) "…" else "↻", style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold)
-                }
+            if (selectedTab == 0) FloatingActionButton(
+                onClick = { refreshGps() }, containerColor = Teal, contentColor = androidx.compose.ui.graphics.Color.White,
+                modifier = Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(fabX.toInt(), fabY.toInt()) }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, geser ->
+                            change.consume()
+                            fabX = (fabX + geser.x).coerceIn(-(layar.screenWidthDp - 88).dp.toPx().coerceAtLeast(0f), 0f)
+                            fabY = (fabY + geser.y).coerceIn(-(layar.screenHeightDp - 240).dp.toPx().coerceAtLeast(0f), 0f)
+                        }
+                    }
+            ) {
+                if (gpsBusy) CircularProgressIndicator(Modifier.size(22.dp), color = androidx.compose.ui.graphics.Color.White, strokeWidth = 2.dp)
+                else Text("⌖", style = MaterialTheme.typography.headlineMedium)
             }
         },
         bottomBar = {
@@ -895,17 +900,7 @@ private fun HomeScreen(
                     },
                     label = { Text("ABSEN", fontWeight = FontWeight.Bold) })
                 NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 },
-                    icon = {
-                        Box {
-                            Text("✉", style = MaterialTheme.typography.titleLarge)
-                            if (unreadNoticeCount > 0) Box(Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-7).dp)
-                                .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
-                                .background(androidx.compose.ui.graphics.Color(0xFFD92D20), androidx.compose.foundation.shape.CircleShape)
-                                .padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                                Text(if (unreadNoticeCount > 99) "99+" else unreadNoticeCount.toString(), color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }, label = { Text("Notifikasi") })
+                    icon = { BadgedBox(badge = { if (belumDibaca > 0) Badge { Text("$belumDibaca") } }) { Text("✉", style = MaterialTheme.typography.titleLarge) } }, label = { Text("Notifikasi") })
                 NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 },
                     icon = { Text("●", style = MaterialTheme.typography.titleLarge) }, label = { Text("Profil") })
             }
@@ -914,14 +909,10 @@ private fun HomeScreen(
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { drawerScope.launch { drawerState.open() } }, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)) { Text("☰  MENU", color = Navy, fontWeight = FontWeight.Bold) }
-                Text("Portal BR", color = Navy, fontWeight = FontWeight.Bold)
-            }
             when (selectedTab) {
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        BrandHeader("RUANG KARYAWAN")
+                        BrandHeader("RUANG KARYAWAN", onLogo = { drawerScope.launch { drawerState.open() }; Unit })
                         TextButton(onClick = onLogout) { Text("Keluar", color = Muted) }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1029,7 +1020,7 @@ private fun HomeScreen(
                     }
                 }
                 1 -> {
-                    BrandHeader("RIWAYAT KEHADIRAN")
+                    BrandHeader("RIWAYAT KEHADIRAN", onLogo = { drawerScope.launch { drawerState.open() }; Unit })
                     Text("Riwayat absensi", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     if (history.isEmpty()) Text("Belum ada riwayat kehadiran.", color = Muted)
                     history.forEach { day -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -1048,26 +1039,33 @@ private fun HomeScreen(
                     } } }
                 }
                 3 -> {
-                    BrandHeader("NOTIFIKASI")
+                    BrandHeader("NOTIFIKASI", onLogo = { drawerScope.launch { drawerState.open() }; Unit })
                     Text("Pemberitahuan perusahaan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     noticeStatus?.let { Text(it, color = Muted) }
                     notices.forEach { n ->
-                        val nid = noticeId(n)
-                        val isUnread = nid !in readNoticeIds
-                        Card(Modifier.fillMaxWidth().clickable { selectedNotice = n; if (isUnread) { val updatedReadIds = readNoticeIds + nid; readNoticeIds = updatedReadIds; noticePrefs.edit().putStringSet("read_ids", updatedReadIds).apply() } }, colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnread) Teal else Line)) {
-                            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (isUnread) Box(Modifier.padding(top = 5.dp).size(9.dp).background(Teal, androidx.compose.foundation.shape.CircleShape))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(n["judul"].toString().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium)
-                                    Text(n["isi"].toString().replace('\n', ' ').take(115).let { if (n["isi"].toString().length > 115) "$it…" else it }, color = Ink, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
-                                    Text(n["waktu"].toString().take(16).replace("T", " · "), color = Muted, style = MaterialTheme.typography.bodySmall)
-                                }
+                        val baru = kunciNotif(n) !in dibaca
+                        Row(Modifier.fillMaxWidth().clickable {
+                                dibuka = n
+                                dibaca = dibaca + kunciNotif(n)
+                                notifPrefs.edit().putStringSet("dibaca", dibaca).apply()
+                            }.padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(color = if (baru) Teal else Line, shape = androidx.compose.foundation.shape.CircleShape, modifier = Modifier.size(46.dp)) {
+                                Box(contentAlignment = Alignment.Center) { Text("✉", color = androidx.compose.ui.graphics.Color.White) }
                             }
+                            Column(Modifier.weight(1f)) {
+                                Text(n["judul"].toString(), color = Navy, fontWeight = if (baru) FontWeight.ExtraBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(n["isi"].toString().replace("\n", " "), color = if (baru) Ink else Muted, maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Text(n["waktu"].toString().drop(5).take(5), color = Muted, style = MaterialTheme.typography.labelSmall)
                         }
+                        HorizontalDivider(color = Line)
                     }
                 }
                 6 -> {
-                    BrandHeader("PENGATURAN APLIKASI")
+                    BrandHeader("PENGATURAN APLIKASI", onLogo = { drawerScope.launch { drawerState.open() }; Unit })
                     Text("Pengaturan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1079,7 +1077,7 @@ private fun HomeScreen(
                     }
                 }
                 7 -> {
-                    BrandHeader("TUGAS MANDOR")
+                    BrandHeader("TUGAS MANDOR", onLogo = { drawerScope.launch { drawerState.open() }; Unit })
                     Text("Persetujuan lembur tim", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text("Hanya pengajuan anggota tim yang menjadi tanggung jawab Anda.", color = Muted)
                     if (mandorLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
@@ -1102,7 +1100,7 @@ private fun HomeScreen(
                     }
                 }
                 else -> {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PROFIL KARYAWAN"); TextButton(onClick = onLogout) { Text("Keluar") } }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PROFIL KARYAWAN", onLogo = { drawerScope.launch { drawerState.open() }; Unit }); TextButton(onClick = onLogout) { Text("Keluar") } }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             if (!privateMasterPhotoUrl.isNullOrBlank()) {
@@ -1119,7 +1117,7 @@ private fun HomeScreen(
                                 Text("ID karyawan belum diterbitkan HR.", color = Muted)
                             }
                             HorizontalDivider()
-                            ProfileField("Email", emp.email); ProfileField("Telepon", emp.phone); ProfileField("Tanggal lahir", emp.birthDate); ProfileField("Umur", ageFromBirth(emp.birthDate)?.let { "$it tahun" } ?: "—"); ProfileField("Jadwal kerja hari ini", "${effectiveWorkStart} – ${effectiveWorkEnd} WIB")
+                            ProfileField("Umur", umurDari(emp.birthDate)?.let { "$it tahun" } ?: "—"); ProfileField("Email", emp.email); ProfileField("Telepon", emp.phone); ProfileField("Jadwal kerja hari ini", "${effectiveWorkStart} – ${effectiveWorkEnd} WIB")
                         }
                     }
                 }
@@ -1137,15 +1135,6 @@ private fun HomeScreen(
         confirmButton = { TextButton(onClick = { val r = overtimeReason.trim(); val t = overtimeEndTime.trim(); if (r.isNotEmpty() && runCatching { LocalTime.parse(t); true }.getOrDefault(false)) { showOvertime = false; overtimeReason = ""; onStartOvertime(r, t) } }) { Text("Kirim Pengajuan") } },
         dismissButton = { TextButton(onClick = { showOvertime = false }) { Text("Batal") } })
     if (showAbsence) UnifiedRequestDialog(emp, onDismiss = { showAbsence = false }, onSubmit = { category, startDate, endDate, reason, time, photo -> showAbsence = false; onRequest(category, startDate, endDate, reason, time, photo) })
-    selectedNotice?.let { n ->
-        AlertDialog(onDismissRequest = { selectedNotice = null },
-            title = { Text(n["judul"].toString().ifBlank { "Pemberitahuan" }, color = Navy, fontWeight = FontWeight.Bold) },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(n["waktu"].toString().take(16).replace("T", " · "), color = Muted, style = MaterialTheme.typography.bodySmall)
-                Text(n["isi"].toString(), color = Ink)
-            } },
-            confirmButton = { TextButton(onClick = { selectedNotice = null }) { Text("Tutup") } })
-    }
 }
 
 @Composable private fun ProfileField(label: String, value: String) {

@@ -12,19 +12,6 @@ data class OfficeConfig(
     val hrContact: String = "kabib.belgindo@gmail.com"
 ) {
     companion object {
-        fun fromJson(d: org.json.JSONObject): OfficeConfig {
-            val def = OfficeConfig()
-            return OfficeConfig(
-                lat = d.optDouble("lat", def.lat),
-                lng = d.optDouble("lng", def.lng),
-                radiusM = d.optDouble("radiusM", def.radiusM).takeIf { it > 0 } ?: def.radiusM,
-                maxAccuracyM = d.optDouble("maxAccuracyM", def.maxAccuracyM).takeIf { it > 0 } ?: def.maxAccuracyM,
-                faceThreshold = d.optDouble("faceThreshold", def.faceThreshold),
-                spoofThreshold = d.optDouble("spoofThreshold", def.spoofThreshold),
-                hrContact = d.optString("hrContact", def.hrContact)
-            )
-        }
-
         fun from(d: DocumentSnapshot): OfficeConfig {
             if (!d.exists()) return OfficeConfig()
             val def = OfficeConfig()
@@ -59,24 +46,15 @@ data class Employee(
     val interviewResponse: String,
     val faceEnrollmentUntil: Timestamp?,
     val face: List<FloatArray>,  // beberapa template wajah (192 dimensi)
-    val birthDate: String = "",
-    val isCoordinator: Boolean = false
+    val isCoordinator: Boolean = false,
+    val birthDate: String = ""
 ) {
     val active get() = status == "active" && position.isNotBlank()
 
     companion object {
         const val DIM = 192
         fun from(d: DocumentSnapshot): Employee {
-            val rawFace = d.get("faceEmbedding")
-            val faceValues: List<*> = when (rawFace) {
-                is List<*> -> rawFace
-                is String -> runCatching {
-                    val a = org.json.JSONArray(rawFace)
-                    (0 until a.length()).map { a.get(it) }
-                }.getOrDefault(emptyList<Any>())
-                else -> emptyList<Any>()
-            }
-            val flat = faceValues.mapNotNull { (it as? Number)?.toFloat() }
+            val flat = (d.get("faceEmbedding") as? List<*>)?.map { (it as Number).toFloat() } ?: emptyList()
             val templates = flat.chunked(DIM).filter { it.size == DIM }.map { it.toFloatArray() }
             return Employee(
                 uid = d.id,
@@ -97,8 +75,8 @@ data class Employee(
                 interviewResponse = d.getString("interviewResponse") ?: "pending",
                 faceEnrollmentUntil = d.getTimestamp("faceEnrollmentUntil"),
                 face = templates,
-                birthDate = d.getString("birthDate") ?: "",
-                isCoordinator = d.getBoolean("isCoordinator") == true
+                isCoordinator = d.getBoolean("isCoordinator") == true,
+                birthDate = d.getString("birthDate") ?: ""
             )
         }
     }
@@ -143,4 +121,16 @@ object NameFmt {
         }
         return sb.toString()
     }
+}
+
+/** Umur genap dari tanggal lahir (dd-MM-yyyy, dd/MM/yyyy, atau yyyy-MM-dd). */
+fun umurDari(lahir: String): Int? {
+    val teks = lahir.trim().replace('/', '-')
+    val tgl = listOf("dd-MM-uuuu", "uuuu-MM-dd").firstNotNullOfOrNull { pola ->
+        runCatching {
+            java.time.LocalDate.parse(teks, java.time.format.DateTimeFormatter.ofPattern(pola)
+                .withResolverStyle(java.time.format.ResolverStyle.STRICT))
+        }.getOrNull()
+    } ?: return null
+    return java.time.Period.between(tgl, java.time.LocalDate.now(Config.ZONE)).years.takeIf { it in 0..120 }
 }

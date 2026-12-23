@@ -207,7 +207,7 @@ internal fun RegisterForm(
                 label = "Tanggal lahir", placeholder = "dd/mm/yyyy", modifier = Modifier.fillMaxWidth(),
                 trailingIcon = { TextButton({ pickDate() }) { Text("Kalender", color = Teal, fontWeight = FontWeight.Bold) } }
             )
-            Text("Umur: ${ageFromBirth(d.birth)?.let { "$it tahun" } ?: "Belum tersedia"}", color = Muted, style = MaterialTheme.typography.bodySmall)
+            umurDari(d.birth)?.let { Text("Umur: $it tahun", color = Muted, style = MaterialTheme.typography.bodyMedium) }
             Text("Jenis kelamin", color = Muted, style = MaterialTheme.typography.labelMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (g in listOf("LAKI-LAKI", "PEREMPUAN")) {
