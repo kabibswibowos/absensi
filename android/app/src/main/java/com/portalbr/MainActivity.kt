@@ -750,12 +750,41 @@ private fun HomeScreen(
             finally { mandorActionId = null }
         }
     }
+    var notices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var noticeStatus by remember { mutableStateOf<String?>(null) }
+    var gpsBusy by remember { mutableStateOf(false) }
+    val gpsScope = rememberCoroutineScope()
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 3) {
+            noticeStatus = "Memuat…"
+            noticeStatus = try {
+                notices = Repo.notifications()
+                if (notices.isEmpty()) "Belum ada pemberitahuan." else null
+            } catch (e: Exception) { "Pemberitahuan gagal dimuat: ${e.message}" }
+        }
+    }
+    fun refreshGps() {
+        if (gpsBusy) return
+        gpsBusy = true
+        gpsScope.launch {
+            val pesan = try {
+                val loc = Geo.currentLocation(ctx)
+                if (loc == null) "Lokasi belum didapat. Pastikan GPS aktif." else {
+                    val kantor = Repo.office()
+                    val jarak = Geo.distanceM(loc.latitude, loc.longitude, kantor.lat, kantor.lng)
+                    "GPS diperbarui: ${jarak.toInt()} m dari kantor, akurasi ±${loc.accuracy.toInt()} m"
+                }
+            } catch (e: Exception) { "Gagal memperbarui GPS: ${e.message}" }
+            android.widget.Toast.makeText(ctx, pesan, android.widget.Toast.LENGTH_LONG).show()
+            gpsBusy = false
+        }
+    }
     LaunchedEffect(selectedTab, calendarYear) {
         if (selectedTab == 0) {
             calendarLoading = true
             calendarError = null
             try { holidayRows = Repo.holidays(calendarYear) }
-            catch (e: Exception) { calendarError = "Kalender belum dapat dimuat. Periksa koneksi dan Firestore Rules koleksi holidays." }
+            catch (e: Exception) { calendarError = "Kalender belum dapat dimuat. Periksa koneksi lalu coba lagi." }
             finally { calendarLoading = false }
         }
     }
@@ -792,7 +821,7 @@ private fun HomeScreen(
                 }
                 HorizontalDivider(color = Line)
                 val menuItems = buildList {
-                    add(Triple(0, "⌂", "Beranda")); add(Triple(1, "▤", "Riwayat Absensi")); add(Triple(3, "▣", "Pengajuan Izin"))
+                    add(Triple(0, "⌂", "Beranda")); add(Triple(1, "▤", "Riwayat Absensi")); add(Triple(3, "✉", "Notifikasi"))
                     if (emp.isCoordinator) add(Triple(7, "✓", "Persetujuan Lembur Tim"))
                     add(Triple(4, "●", "Profil Saya")); add(Triple(6, "⚙", "Pengaturan"))
                 }
@@ -814,6 +843,12 @@ private fun HomeScreen(
     ) {
     Scaffold(
         containerColor = Warm,
+        floatingActionButton = {
+            if (selectedTab == 0) ExtendedFloatingActionButton(onClick = { refreshGps() }, containerColor = Teal,
+                contentColor = androidx.compose.ui.graphics.Color.White) {
+                Text(if (gpsBusy) "Mencari GPS…" else "⟳  Refresh GPS", fontWeight = FontWeight.Bold)
+            }
+        },
         bottomBar = {
             NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
                 NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 },
@@ -833,14 +868,14 @@ private fun HomeScreen(
                     },
                     label = { Text("ABSEN", fontWeight = FontWeight.Bold) })
                 NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 },
-                    icon = { Text("▣", style = MaterialTheme.typography.titleLarge) }, label = { Text("Pengajuan") })
+                    icon = { Text("✉", style = MaterialTheme.typography.titleLarge) }, label = { Text("Notifikasi") })
                 NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 },
                     icon = { Text("●", style = MaterialTheme.typography.titleLarge) }, label = { Text("Profil") })
             }
         }
     ) { inset ->
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + 18.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = { drawerScope.launch { drawerState.open() } }, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)) { Text("☰  MENU", color = Navy, fontWeight = FontWeight.Bold) }
@@ -966,11 +1001,7 @@ private fun HomeScreen(
                     Text("Riwayat lembur", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (overtimes.isEmpty()) Text("Belum ada riwayat lembur.", color = Muted)
                     overtimes.forEach { o -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) { Column(Modifier.fillMaxWidth().padding(13.dp)) { Text("${o.date} · ${o.status.uppercase()}", color = Navy, fontWeight = FontWeight.Bold); Text("${o.startTime ?: "—"} → ${o.endTime ?: "berlangsung"} WIB", color = Ink); Text(o.reason, color = Muted) } } }
-                }
-                3 -> {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PENGAJUAN KARYAWAN"); TextButton(onClick = onLogout) { Text("Keluar") } }
-                    Text("Pengajuan izin dan cuti", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Button(onClick = { showAbsence = true }, modifier = Modifier.fillMaxWidth()) { Text("BUAT PENGAJUAN") }
+                    Text("Riwayat pengajuan izin", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (permissions.isEmpty()) Text("Belum ada riwayat pengajuan izin.", color = Muted)
                     permissions.forEach { a -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) { Column(Modifier.fillMaxWidth().padding(13.dp)) {
                         Text("${a.category} · ${a.date}${if (a.endDate != a.date) " – ${a.endDate}" else ""}", color = Navy, fontWeight = FontWeight.Bold)
@@ -978,6 +1009,18 @@ private fun HomeScreen(
                         if (!a.requestedTime.isNullOrBlank()) Text("Waktu diminta: ${a.requestedTime} WIB", color = Muted)
                         Text(a.reason, color = Ink)
                     } } }
+                }
+                3 -> {
+                    BrandHeader("NOTIFIKASI")
+                    Text("Pemberitahuan perusahaan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    noticeStatus?.let { Text(it, color = Muted) }
+                    notices.forEach { n -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(n["judul"].toString(), color = Navy, fontWeight = FontWeight.Bold)
+                            Text(n["waktu"].toString().take(16).replace("T", " · "), color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(n["isi"].toString(), color = Ink)
+                        }
+                    } }
                 }
                 6 -> {
                     BrandHeader("PENGATURAN APLIKASI")

@@ -32,7 +32,20 @@ object Repo {
 
     private fun pending(): Nothing = throw IllegalStateException("Fitur ini sedang dipindahkan ke Appwrite (tahap berikutnya).")
 
-    suspend fun holidays(year: Int): List<Map<String, Any?>> = emptyList()
+    private suspend fun rows(aksi: String): List<Map<String, Any?>> {
+        val arr = Api.call(aksi).optJSONArray("rows") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            o.keys().asSequence().associateWith { k -> o.optString(k) as Any? }
+        }
+    }
+
+    suspend fun holidays(year: Int): List<Map<String, Any?>> = rows("libur")
+        .filter { it["tanggal"].toString().startsWith("$year-") }
+        .map { mapOf("date" to it["tanggal"], "name" to it["name"],
+            "type" to if (it["jenis"] in listOf("nasional", "national")) "national" else "joint_leave") }
+
+    suspend fun notifications(): List<Map<String, Any?>> = rows("pemberitahuan")
     suspend fun office(): OfficeConfig = OfficeConfig()
 
     suspend fun employee(uid: String): Employee? {
