@@ -40,12 +40,16 @@ object Repo {
         }
     }
 
-    suspend fun holidays(year: Int): List<Map<String, Any?>> = rows("libur")
-        .filter { it["tanggal"].toString().startsWith("$year-") }
-        .map { mapOf("date" to it["tanggal"], "name" to it["name"],
-            "type" to if (it["jenis"] in listOf("nasional", "national")) "national" else "joint_leave") }
+    suspend fun holidays(year: Int): List<Map<String, Any?>> {
+        val arr = Api.call("list_holidays", JSONObject().put("year", year)).optJSONArray("holidays") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            mapOf("date" to o.optString("tanggal"), "name" to o.optString("name"),
+                "type" to if (o.optString("jenis") in listOf("nasional", "national")) "national" else "joint_leave")
+        }
+    }
 
-    suspend fun notifications(): List<Map<String, Any?>> = rows("pemberitahuan")
+    suspend fun notifications(): List<Map<String, Any?>> = rows("notifications")
     suspend fun office(): OfficeConfig {
         val payload = Api.call("office_config").optJSONObject("office")
             ?: throw ApiError("Konfigurasi kantor tidak diterima dari server.")
@@ -53,7 +57,7 @@ object Repo {
     }
 
     suspend fun employee(uid: String): Employee? {
-        val p = Api.call("saya").optJSONObject("profil") ?: return null
+        val p = Api.call("profile").optJSONObject("profil") ?: return null
         @Suppress("UNCHECKED_CAST")
         return Employee.from(Doc(uid, jsonToAny(p) as Map<String, Any?>))
     }
