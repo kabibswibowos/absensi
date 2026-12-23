@@ -886,6 +886,14 @@ def action_list_holidays(uid: str, body: dict) -> dict:
     return {"holidays": filtered}
 
 
+def action_notifications(uid: str, body: dict) -> dict:
+    # Pemberitahuan yang dibuat HR Desktop disimpan pada tabel Appwrite `pemberitahuan`.
+    # Gunakan service key di server; jangan membuka tabel ini langsung dari APK.
+    rows = list_rows("pemberitahuan", [Query.limit(200)], limit=200)
+    rows.sort(key=lambda r: str(r.get("waktu") or ""), reverse=True)
+    return {"rows": rows}
+
+
 def action_lembur_aktif(uid: str, body: dict) -> dict:
     tanggal = str(body.get("tanggal") or date_str())
     ot = active_overtime(uid, tanggal)
@@ -976,6 +984,7 @@ ACTIONS = {
     "office_config": action_office_config,
     "register_face": action_register_face,
     "list_holidays": action_list_holidays,
+    "notifications": action_notifications,
     "lembur_aktif": action_lembur_aktif,
     "list_lembur_koordinator": action_list_lembur_koordinator,
     "riwayat_lembur": action_riwayat_lembur,
