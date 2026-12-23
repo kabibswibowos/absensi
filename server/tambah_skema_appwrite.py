@@ -252,6 +252,17 @@ def main():
         ensure_col("holidays", key, key, typ, size=size, required=False)
     ensure_index("holidays", "tanggal_uq", ["tanggal"], unique=True)
 
+    # --- pemberitahuan (dipakai HR Desktop dan dibaca APK melalui Function api) ---
+    print("\n[pemberitahuan]")
+    ensure_table("pemberitahuan", "Pemberitahuan")
+    for key, typ, size in [
+        ("judul", "string", 120),
+        ("isi", "string", 2000),
+        ("waktu", "string", 40),
+    ]:
+        ensure_col("pemberitahuan", key, key, typ, size=size, required=False)
+    ensure_index("pemberitahuan", "waktu_idx", ["waktu"])
+
     # --- audit_log ---
     print("\n[audit_log]")
     ensure_table("audit_log", "Audit Log")
