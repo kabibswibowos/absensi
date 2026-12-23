@@ -548,7 +548,7 @@ internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
             Box(contentAlignment = Alignment.Center) { Text("◷", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineMedium) }
         }
         Column {
-            Text("Belgindo Attend", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
         }
     }
@@ -586,7 +586,7 @@ private fun LoginScreen(busy: Boolean, onLogin: () -> Unit) {
                 Text("Pastikan kamera dan GPS perangkat aktif ketika melakukan pendaftaran maupun absensi.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text("Belgindo Attend · Absensi Karyawan", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("Portal BR · Absensi Karyawan", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
@@ -837,7 +837,7 @@ private fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = { drawerScope.launch { drawerState.open() } }, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)) { Text("☰  MENU", color = Navy, fontWeight = FontWeight.Bold) }
-                Text("Belgindo Attend", color = Navy, fontWeight = FontWeight.Bold)
+                Text("Portal BR", color = Navy, fontWeight = FontWeight.Bold)
             }
             when (selectedTab) {
                 0 -> {
@@ -1030,7 +1030,7 @@ private fun HomeScreen(
                     }
                 }
             }
-            Text("Belgindo Attend · Data kehadiran tersinkron", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Text("Portal BR · Data kehadiran tersinkron", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
     }

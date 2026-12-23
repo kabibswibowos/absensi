@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 internal object Consent {
     const val VERSION = "1.0-2026-12"
     const val COMPANY = "PT Belgindo Raya"
-    const val APP = "Belgindo Attend"
+    const val APP = "Portal BR"
 
     /** Pasal-pasal persetujuan: (judul, butir-butir). */
     val articles: List<Pair<String, List<String>>> = listOf(
