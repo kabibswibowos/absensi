@@ -106,6 +106,13 @@ private fun AppRoot(activity: Activity) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val engine = remember { FaceEngine(ctx) }
+    // Back dari layar utama langsung ke beranda HP, tidak kembali ke halaman login Google.
+    // Layar lain yang punya BackHandler sendiri tetap didahulukan.
+    androidx.activity.compose.BackHandler {
+        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_HOME)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 
     var guard by remember { mutableStateOf(SecurityGuard.check(ctx)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { guard = SecurityGuard.check(ctx) }
@@ -615,7 +622,7 @@ private fun InvitationScreen(emp: Employee, contact: String, busy: Boolean, onEn
             }
         }
         Text(if (gateOpen) "Pendaftaran wajah dibuka HR hingga ${formatLocalDateTime(emp.faceEnrollmentUntil)}." else "Pendaftaran wajah belum dibuka HR atau jendela dua jamnya sudah berakhir.", color = Muted)
-        if (gateOpen && emp.interviewResponse == "attending") Button(onEnroll, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text("Lanjut ke persetujuan dan pendaftaran wajah", fontWeight = FontWeight.Bold) }
+        if (gateOpen && emp.interviewResponse == "attending") Button(onEnroll, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { Text("Lanjut ke persetujuan dan pendaftaran wajah", fontWeight = FontWeight.Bold) }
         else Text("Jika jendela pendaftaran telah berakhir, hubungi HR untuk membukanya kembali.", color = Ink, style = MaterialTheme.typography.bodySmall)
     }
 }

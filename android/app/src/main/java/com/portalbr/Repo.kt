@@ -52,7 +52,7 @@ object Repo {
 
     suspend fun registerFace(uid: String, embedding: List<Float>, masterPhoto: String, spoofScore: Double) {
         require(embedding.size == Employee.DIM * 3) { "Templat wajah tidak lengkap." }
-        Api.call("wajah", JSONObject().put("embedding", JSONArray(embedding.map { it.toDouble() }))
+        Api.call("wajah", JSONObject().put("embedding", JSONArray(embedding.map { Math.round(it * 100000.0) / 100000.0 }))
             .put("path", masterPhoto).put("spoofScore", spoofScore).put("consentVersion", Consent.VERSION))
     }
 
