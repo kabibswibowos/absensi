@@ -29,6 +29,21 @@ import math
 KANTOR = {'lat': -7.050674, 'lng': 110.632633, 'radius': 100.0, 'akurasi': 50.0, 'wajah': 0.65, 'spoof': 1.0}
 UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', re.I)
 
+def kantor(db):
+    """Lokasi dan radius yang disimpan HR (tabel dok, baris 'office'); bawaan bila belum ada."""
+    k = dict(KANTOR)
+    try:
+        x = db.get_row('belgindo', 'dok', 'office').to_dict()
+    except AppwriteException as e:
+        if e.code != 404: raise
+        return k
+    o = lj(x.get('data', x).get('payload'), {})
+    for asal, tujuan in (('lat', 'lat'), ('lng', 'lng'), ('radiusM', 'radius'), ('maxAccuracyM', 'akurasi')):
+        v = o.get(asal)
+        if fin(v) and (v > 0 or asal in ('lat', 'lng')):
+            k[tujuan] = float(v)
+    return k
+
 def fin(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -104,7 +119,21 @@ def main(context):
             if e.code != 404: raise
             row = None
         if d.get('aksi') == 'saya':
-            return res.json({'profil': profil(row.get('data', row)) if row else None})
+            k = kantor(db)
+            return res.json({'profil': profil(row.get('data', row)) if row else None,
+                             'kantor': {'lat': k['lat'], 'lng': k['lng'], 'radiusM': k['radius'], 'maxAccuracyM': k['akurasi']}})
+        if d.get('aksi') in ('libur', 'pemberitahuan'):
+            tabel = 'holidays' if d['aksi'] == 'libur' else 'pemberitahuan'
+            if tabel == 'pemberitahuan' and (not row or row.get('data', row).get('status') != 'active'):
+                return res.json({'rows': []})
+            urut = Query.order_asc('tanggal') if tabel == 'holidays' else Query.order_desc('$createdAt')
+            try:
+                hasil = db.list_rows('belgindo', tabel, [urut, Query.limit(100 if tabel == 'holidays' else 30)]).to_dict()
+            except AppwriteException as e:
+                if e.code != 404: raise
+                return res.json({'rows': []})
+            kunci = ('tanggal', 'name', 'jenis') if tabel == 'holidays' else ('judul', 'isi', 'waktu')
+            return res.json({'rows': [{k: x.get('data', x).get(k) or '' for k in kunci} for x in hasil.get('rows', [])]})
         if d.get('aksi') == 'konfirmasi':
             r = row.get('data', row) if row else {}
             jawab = d.get('jawaban')
@@ -186,11 +215,12 @@ def main(context):
             now = datetime.now(timezone.utc)
             if umur < 0 or umur > 120000 or abs(now.timestamp() * 1000 - lokasi_ms) > 180000:
                 raise ValueError('Data lokasi sudah kedaluwarsa. Ambil lokasi kembali.')
-            if akurasi > KANTOR['akurasi']:
+            k = kantor(db)
+            if akurasi > k['akurasi']:
                 raise ValueError('Akurasi GPS rendah (%d m). Coba lagi di area terbuka.' % round(akurasi))
-            jrk = jarak(lat, lng, KANTOR['lat'], KANTOR['lng'])
-            if tipe == 'checkIn' and jrk > KANTOR['radius']:
-                return res.json({'error': 'Lokasi berada %d m dari kantor, di luar radius %d m.' % (round(jrk), KANTOR['radius'])}, 403)
+            jrk = jarak(lat, lng, k['lat'], k['lng'])
+            if tipe == 'checkIn' and jrk > k['radius']:
+                return res.json({'error': 'Lokasi berada %d m dari kantor, di luar radius %d m.' % (round(jrk), k['radius'])}, 403)
             if mulai_sim < 0.5:
                 return res.json({'error': 'Verifikasi wajah tidak konsisten. Silakan ulangi.'}, 403)
             if spoof > KANTOR['spoof']:
