@@ -74,7 +74,7 @@ data class Employee(
                     val a = org.json.JSONArray(rawFace)
                     (0 until a.length()).map { a.get(it) }
                 }.getOrDefault(emptyList<Any>())
-                else -> emptyList()
+                else -> emptyList<Any>()
             }
             val flat = faceValues.mapNotNull { (it as? Number)?.toFloat() }
             val templates = flat.chunked(DIM).filter { it.size == DIM }.map { it.toFloatArray() }
