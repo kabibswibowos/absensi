@@ -394,15 +394,9 @@ private fun AppRoot(activity: Activity) {
             notice = if (mode == Mode.CHECK_IN) {
                 val late = Repo.lateMinutes(ts, WorkSchedule.startTime(LocalDate.now(Config.ZONE), emp.workStart, emp.shiftLabel))
                 when (Repo.lastLateLevel) {
-                    "ringan" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.
-
-PERINGATAN RINGAN: Anda absen setelah bel masuk. Mohon tiba dan absen sebelum bel berbunyi."
-                    "berat" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.
-
-PERINGATAN BERAT: Anda terlambat $late menit."
-                    "berat_menunggu_hr" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.
-
-Anda terlambat $late menit. Absen ini menunggu persetujuan HR. Ajukan Izin Terlambat."
+                    "ringan" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN RINGAN: Anda absen setelah bel masuk. Mohon tiba dan absen sebelum bel berbunyi."
+                    "berat" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nPERINGATAN BERAT: Anda terlambat $late menit."
+                    "berat_menunggu_hr" -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}.\n\nAnda terlambat $late menit. Absen ini menunggu persetujuan HR. Ajukan Izin Terlambat."
                     else -> "Absen masuk tercatat pukul ${Repo.fmt(ts)}. Tepat waktu. Terima kasih!"
                 }
             } else "Absen pulang tercatat pukul ${Repo.fmt(ts)}. Sampai jumpa!"
