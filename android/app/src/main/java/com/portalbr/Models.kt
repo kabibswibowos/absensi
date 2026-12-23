@@ -59,6 +59,7 @@ data class Employee(
     val interviewResponse: String,
     val faceEnrollmentUntil: Timestamp?,
     val face: List<FloatArray>,  // beberapa template wajah (192 dimensi)
+    val birthDate: String = "",
     val isCoordinator: Boolean = false
 ) {
     val active get() = status == "active" && position.isNotBlank()
@@ -66,7 +67,16 @@ data class Employee(
     companion object {
         const val DIM = 192
         fun from(d: DocumentSnapshot): Employee {
-            val flat = (d.get("faceEmbedding") as? List<*>)?.map { (it as Number).toFloat() } ?: emptyList()
+            val rawFace = d.get("faceEmbedding")
+            val faceValues: List<*> = when (rawFace) {
+                is List<*> -> rawFace
+                is String -> runCatching {
+                    val a = org.json.JSONArray(rawFace)
+                    (0 until a.length()).map { a.get(it) }
+                }.getOrDefault(emptyList<Any>())
+                else -> emptyList()
+            }
+            val flat = faceValues.mapNotNull { (it as? Number)?.toFloat() }
             val templates = flat.chunked(DIM).filter { it.size == DIM }.map { it.toFloatArray() }
             return Employee(
                 uid = d.id,
@@ -87,6 +97,7 @@ data class Employee(
                 interviewResponse = d.getString("interviewResponse") ?: "pending",
                 faceEnrollmentUntil = d.getTimestamp("faceEnrollmentUntil"),
                 face = templates,
+                birthDate = d.getString("birthDate") ?: "",
                 isCoordinator = d.getBoolean("isCoordinator") == true
             )
         }

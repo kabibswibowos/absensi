@@ -61,9 +61,19 @@ def ensure_table(table_id: str, name: str):
     code, data = call(
         "POST",
         f"/tablesdb/{DB}/tables",
-        json={"tableId": table_id, "name": name, "permissions": ['read("any")', 'create("users")', 'update("users")', 'delete("users")']},
+        json={"tableId": table_id, "name": name, "permissions": []},
     )
     print(f"tabel {table_id:16} {code}" + ("" if ok(code) else f"  {data}"))
+    if code == 409:
+        restrict_table_permissions(table_id, name)
+    return ok(code)
+
+
+def restrict_table_permissions(table_id: str, name: str):
+    # Semua akses data aplikasi lewat Function Appwrite / HR Desktop dengan API key.
+    # Klien Android tidak mendapat akses langsung ke tabel sensitif.
+    code, data = call("PUT", f"/tablesdb/{DB}/tables/{table_id}", json={"name": name, "permissions": []})
+    print(f"  izin tabel {table_id:16} {code}" + ("" if ok(code) else f"  {data.get('message', data)}"))
     return ok(code)
 
 
@@ -101,13 +111,13 @@ def ensure_index(table: str, key: str, attrs: list[str], unique: bool = False):
 def ensure_dok_row(doc_id: str, data: dict):
     code, existing = call("GET", f"/tablesdb/{DB}/tables/dok/rows/{doc_id}")
     if code == 200:
-        call("PATCH", f"/tablesdb/{DB}/tables/dok/rows/{doc_id}", json={"data": data})
-        print(f"dok/{doc_id} diperbarui")
+        # Jangan pernah menimpa konfigurasi kantor yang sudah diatur HR.
+        print(f"dok/{doc_id} sudah ada; konfigurasi dipertahankan")
         return
     code, resp = call(
         "POST",
         f"/tablesdb/{DB}/tables/dok/rows",
-        json={"rowId": doc_id, "data": data, "permissions": ['read("any")', 'update("users")']},
+        json={"rowId": doc_id, "data": data, "permissions": []},
     )
     print(f"dok/{doc_id} {code}" + ("" if ok(code) else f"  {resp}"))
 
@@ -115,6 +125,14 @@ def ensure_dok_row(doc_id: str, data: dict):
 def main():
     print("=== Tahap 1: perluasan skema ===")
     print("Project:", PROJECT, "DB:", DB)
+    print("\n[keamanan izin tabel]")
+    for table_id, table_name in [
+        ("karyawan", "Karyawan"), ("absensi", "Absensi"), ("lembur", "Lembur"),
+        ("jadwal_harian", "Jadwal Harian"), ("holidays", "Hari Libur"),
+        ("audit_log", "Audit Log"), ("dok", "Dokumen/Config"),
+        ("pemberitahuan", "Pemberitahuan"),
+    ]:
+        restrict_table_permissions(table_id, table_name)
 
     # --- karyawan (sudah ada) ---
     print("\n[karyawan]")
@@ -136,6 +154,8 @@ def main():
         ("interviewNote", "string", 256),
         ("faceEnrollmentUntil", "string", 40),
         ("registrationConsentAt", "string", 40),
+        ("faceConsentVersion", "string", 32),
+        ("faceConsentAt", "string", 40),
         ("nik", "string", 20),
         ("name", "string", 128),
         ("email", "string", 128),

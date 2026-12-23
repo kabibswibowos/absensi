@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 from appwrite.client import Client
 from appwrite.services.tables_db import TablesDB
 from appwrite.services.storage import Storage
+from appwrite.services.account import Account
 from appwrite.input_file import InputFile
 from appwrite.id import ID
 from appwrite.query import Query
@@ -270,7 +271,11 @@ def save_photo(b64: str, prefix: str) -> str:
     raw = b64
     if "," in raw:
         raw = raw.split(",", 1)[1]
-    data = base64.b64decode(raw)
+    data = base64.b64decode(raw, validate=True)
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise ValueError("Ukuran foto tidak valid atau melebihi 5 MB")
+    if not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError("File foto harus berupa JPEG")
     fid = ID.unique()
     name = f"{prefix}_{fid}.jpg"
     storage_admin().create_file(
@@ -348,9 +353,14 @@ def action_register(uid: str, body: dict) -> dict:
     same = list_rows("karyawan", [Query.equal("nik", nik)], limit=1)
     if same:
         return {"error": "NIK sudah terdaftar", "code": 409}
+    if not bool(body.get("registrationConsent")):
+        return {"error": "Persetujuan pendaftaran wajib disetujui", "code": 400}
     foto_id = ""
-    if body.get("ktpPhoto"):
-        foto_id = save_photo(body["ktpPhoto"], f"ktp_{uid}")
+    ktp_photo = body.get("ktpPhoto") or body.get("ktpBase64") or ""
+    if ktp_photo:
+        foto_id = save_photo(ktp_photo, f"ktp_{uid}")
+    else:
+        return {"error": "Foto KTP wajib dikirim", "code": 400}
     data = {
         "name": str(body.get("name") or "").strip(),
         "email": str(body.get("email") or "").strip(),
@@ -403,6 +413,36 @@ def action_absen_masuk(uid: str, body: dict) -> dict:
     if emp.get("status") != "active":
         return {"error": "Akun belum aktif", "code": 403}
 
+    # Validasi ulang di server: perangkat, umur lokasi, skor wajah dan liveness.
+    device_id = str(body.get("deviceId") or "").strip()
+    if not device_id:
+        return {"error": "Identitas perangkat wajib dikirim", "code": 400}
+    bound_device = str(emp.get("deviceId") or "").strip()
+    if bound_device and bound_device != device_id:
+        return {"error": "Perangkat tidak sesuai dengan perangkat yang terdaftar. Hubungi HR.", "code": 403}
+    try:
+        loc_age = int(body.get("locationAgeMs") or 999999)
+        face_score = float(body.get("faceScore") or 0)
+        spoof_score = float(body.get("spoofScore", 999))
+        start_similarity = float(body.get("startSimilarity") or 0)
+    except (TypeError, ValueError):
+        return {"error": "Data verifikasi absensi tidak valid", "code": 400}
+    office_check = get_office()
+    if not all(math.isfinite(v) for v in (face_score, spoof_score, start_similarity)) or not (-1.0 <= face_score <= 1.0) or not (0.0 <= spoof_score <= 1.0) or not (-1.0 <= start_similarity <= 1.0):
+        return {"error": "Nilai verifikasi wajah/liveness tidak valid", "code": 400}
+    if loc_age < 0 or loc_age > 120000:
+        return {"error": "Lokasi GPS sudah kedaluwarsa. Ambil lokasi kembali.", "code": 400}
+    if bool(body.get("mockLocation") or body.get("isMock")):
+        return {"error": "Lokasi tiruan tidak diizinkan", "code": 403}
+    if face_score < float(office_check.get("faceThreshold") or 0.65):
+        return {"error": "Kemiripan wajah tidak memenuhi batas server", "code": 403}
+    if spoof_score > float(office_check.get("spoofThreshold") or 0.20) or start_similarity < 0.5:
+        return {"error": "Pemeriksaan liveness tidak memenuhi batas server", "code": 403}
+    client_time = int(body.get("locationTimeMillis") or 0)
+    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    if client_time and abs(now_ms - client_time) > 180000:
+        return {"error": "Waktu pengambilan lokasi tidak valid atau terlalu lama", "code": 400}
+
     # cegah absen ganda / sesi masih terbuka
     open_sess = open_session_masuk(uid)
     if open_sess:
@@ -424,6 +464,8 @@ def action_absen_masuk(uid: str, body: dict) -> dict:
     if lat is None or lng is None:
         return {"error": "Lokasi GPS wajib untuk absen masuk", "code": 400}
     lat, lng = float(lat), float(lng)
+    if not all(math.isfinite(v) for v in (lat, lng, accuracy)) or not (-90 <= lat <= 90) or not (-180 <= lng <= 180) or accuracy < 0:
+        return {"error": "Koordinat atau akurasi GPS tidak valid", "code": 400}
     if accuracy > max_acc:
         return {"error": f"Akurasi GPS buruk ({accuracy:.0f}m > {max_acc:.0f}m). Coba di luar ruangan.", "code": 400}
 
@@ -437,7 +479,7 @@ def action_absen_masuk(uid: str, body: dict) -> dict:
         }
 
     status_late = lateness_status(minutes_of(server_now), sched["startMin"])
-    foto = body.get("foto") or body.get("selfie") or ""
+    foto = body.get("foto") or body.get("selfie") or body.get("photoBase64") or ""
     if not foto:
         return {"error": "Selfie wajib", "code": 400}
     foto_id = save_photo(foto, f"masuk_{uid}")
@@ -468,6 +510,8 @@ def action_absen_masuk(uid: str, body: dict) -> dict:
             "note": "",
         },
     )
+    if not bound_device:
+        update_row("karyawan", uid, {"deviceId": device_id})
     return {
         "ok": True,
         "jenis": "masuk",
@@ -487,6 +531,25 @@ def action_absen_pulang(uid: str, body: dict) -> dict:
         return {"error": "Belum terdaftar", "code": 404}
     if emp.get("status") != "active":
         return {"error": "Akun belum aktif", "code": 403}
+    device_id = str(body.get("deviceId") or "").strip()
+    if not device_id or (emp.get("deviceId") and emp.get("deviceId") != device_id):
+        return {"error": "Perangkat tidak sesuai atau belum terdaftar. Hubungi HR.", "code": 403}
+    try:
+        if int(body.get("locationAgeMs") or 999999) > 120000:
+            return {"error": "Lokasi GPS sudah kedaluwarsa. Ambil lokasi kembali.", "code": 400}
+        face_score = float(body.get("faceScore") or 0)
+        spoof_score = float(body.get("spoofScore", 999))
+        start_similarity = float(body.get("startSimilarity") or 0)
+        if not all(math.isfinite(v) for v in (face_score, spoof_score, start_similarity)) or not (-1 <= face_score <= 1) or not (0 <= spoof_score <= 1) or not (-1 <= start_similarity <= 1):
+            return {"error": "Nilai verifikasi wajah/liveness tidak valid", "code": 400}
+        if face_score < float(get_office().get("faceThreshold") or 0.65):
+            return {"error": "Kemiripan wajah tidak memenuhi batas server", "code": 403}
+        if spoof_score > float(get_office().get("spoofThreshold", 0.20)) or start_similarity < 0.5:
+            return {"error": "Pemeriksaan liveness tidak memenuhi batas server", "code": 403}
+    except (TypeError, ValueError):
+        return {"error": "Data verifikasi absensi tidak valid", "code": 400}
+    if bool(body.get("mockLocation") or body.get("isMock")):
+        return {"error": "Lokasi tiruan tidak diizinkan", "code": 403}
 
     open_sess = open_session_masuk(uid)
     if not open_sess:
@@ -534,13 +597,18 @@ def action_absen_pulang(uid: str, body: dict) -> dict:
     mock = bool(body.get("mockLocation") or body.get("isMock") or False)
     outside = False
     dist = None
-    if lat is not None and lng is not None:
-        lat, lng = float(lat), float(lng)
-        dist = haversine_m(lat, lng, float(office["lat"]), float(office["lng"]))
-        outside = dist > float(office.get("radiusM") or 100)
-        # pulang TIDAK diblokir oleh radius — hanya ditandai
+    if lat is None or lng is None:
+        return {"error": "Lokasi GPS wajib untuk absen pulang", "code": 400}
+    lat, lng = float(lat), float(lng)
+    if not all(math.isfinite(v) for v in (lat, lng, accuracy)) or not (-90 <= lat <= 90) or not (-180 <= lng <= 180) or accuracy < 0:
+        return {"error": "Koordinat atau akurasi GPS tidak valid", "code": 400}
+    if accuracy > float(office.get("maxAccuracyM") or 50):
+        return {"error": "Akurasi GPS terlalu buruk untuk mencatat absen pulang", "code": 400}
+    dist = haversine_m(lat, lng, float(office["lat"]), float(office["lng"]))
+    outside = dist > float(office.get("radiusM") or 100)
+    # Pulang tetap boleh dicatat di luar radius; status outsideRadius disimpan untuk HR.
 
-    foto = body.get("foto") or body.get("selfie") or ""
+    foto = body.get("foto") or body.get("selfie") or body.get("photoBase64") or ""
     if not foto:
         return {"error": "Selfie wajib", "code": 400}
     foto_id = save_photo(foto, f"pulang_{uid}")
@@ -738,9 +806,10 @@ def action_set_jadwal_harian(uid: str, body: dict) -> dict:
     emp = get_karyawan(uid)
     if not emp:
         return {"error": "Tidak ditemukan", "code": 404}
-    is_hr = bool(body.get("asHr"))  # HR Desktop kirim flag ini (nanti dilindungi API key terpisah)
-    if not emp.get("isCoordinator") and not is_hr:
-        return {"error": "Hanya koordinator atau HR", "code": 403}
+    # Hak HR tidak boleh ditentukan dari flag body yang dapat dimanipulasi klien.
+    is_hr = False
+    if not emp.get("isCoordinator"):
+        return {"error": "Hanya koordinator yang dapat mengubah jadwal melalui endpoint ini", "code": 403}
 
     targets = body.get("targets")
     if not targets:
@@ -832,6 +901,11 @@ def action_list_jadwal(uid: str, body: dict) -> dict:
     frm = str(body.get("from") or date_str())
     to = str(body.get("to") or frm)
     target = str(body.get("uid") or uid)
+    if target != uid:
+        caller = get_karyawan(uid) or {}
+        target_emp = get_karyawan(target) or {}
+        if not caller.get("isCoordinator") or not target_emp or (caller.get("division") or "") != (target_emp.get("division") or ""):
+            return {"error": "Tidak berhak melihat jadwal karyawan ini", "code": 403}
     rows = list_rows(
         "jadwal_harian",
         [
@@ -856,26 +930,39 @@ def action_register_face(uid: str, body: dict) -> dict:
     emp = get_karyawan(uid)
     if not emp:
         return {"error": "Belum terdaftar", "code": 404}
-    if emp.get("status") not in ("invited", "face_ready"):
-        until = emp.get("faceEnrollmentUntil")
-        if not until:
-            return {"error": "Pendaftaran wajah belum dibuka HR", "code": 403}
+    until = emp.get("faceEnrollmentUntil")
+    if emp.get("status") != "invited" or emp.get("interviewResponse") != "attending":
+        return {"error": "Pendaftaran wajah hanya tersedia setelah undangan wawancara dikonfirmasi hadir", "code": 403}
+    consent_version = str(body.get("consentVersion") or "").strip()
+    if consent_version != "1.0-2026-12":
+        return {"error": "Persetujuan penggunaan data belum dikonfirmasi atau versinya sudah berubah", "code": 403}
+    try:
+        expiry = dt.datetime.fromisoformat(str(until).replace("Z", "+00:00")) if until else None
+    except ValueError:
+        expiry = None
+    if not expiry or expiry <= dt.datetime.now(dt.timezone.utc):
+        return {"error": "Masa pendaftaran wajah sudah berakhir atau belum dibuka HR", "code": 403}
     embedding = body.get("embedding") or []
-    if not isinstance(embedding, list) or len(embedding) < 192:
-        return {"error": "Embedding wajah tidak valid", "code": 400}
-    foto = body.get("masterPhoto") or ""
+    if not isinstance(embedding, list) or len(embedding) != 576:
+        return {"error": "Embedding wajah harus berisi tepat 576 nilai (3 template x 192)", "code": 400}
+    try:
+        spoof = float(body.get("spoofScore", 999))
+    except (TypeError, ValueError):
+        spoof = 999
+    threshold = float(get_office().get("spoofThreshold") or 0.20)
+    if spoof > threshold:
+        return {"error": "Pemeriksaan liveness tidak memenuhi batas server", "code": 403}
+    foto = body.get("masterPhoto") or body.get("photoBase64") or ""
     if not foto:
-        return {"error": "Foto master wajib", "code": 400}
+        return {"error": "Foto master wajib dikirim dalam Base64 JPEG", "code": 400}
     foto_id = save_photo(foto, f"face_{uid}")
-    update_row(
-        "karyawan",
-        uid,
-        {
-            "status": "face_ready",
-            "faceEmbedding": json.dumps(embedding),
-            "masterPhoto": foto_id,
-        },
-    )
+    update_row("karyawan", uid, {
+        "status": "face_ready",
+        "faceEmbedding": json.dumps(embedding),
+        "masterPhoto": foto_id,
+        "faceConsentVersion": consent_version,
+        "faceConsentAt": iso(),
+    })
     return {"status": "face_ready", "masterPhoto": foto_id}
 
 
@@ -931,6 +1018,7 @@ def action_ajukan_izin(uid: str, body: dict) -> dict:
             "endDate": body.get("endDate"),
             "reason": body.get("reason"),
             "category": body.get("category"),
+            "attachment": body.get("attachment") or "",
         },
         actor_name=emp.get("name") or "",
     )
@@ -950,21 +1038,133 @@ def action_ajukan_terlambat(uid: str, body: dict) -> dict:
             "date": body.get("date"),
             "reason": body.get("reason"),
             "requestedTime": body.get("requestedTime"),
+            "attachment": body.get("attachment") or "",
         },
         actor_name=emp.get("name") or "",
     )
     return {"ok": True, "status": "pending"}
 
 
+def _dok_payload(doc_id: str) -> dict:
+    try:
+        row = row_data(db_admin().get_row(DB, "dok", doc_id))
+        raw = row.get("payload") or "{}"
+        return json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except Exception:
+        return {}
+
+
 def action_cek_izin_terlambat(uid: str, body: dict) -> dict:
-    # Tahap 1: belum ada tabel keputusan; selalu false
-    return {"approved": False}
+    target_date = str(body.get("date") or date_str())
+    reviews = _dok_payload("late_permission_reviews")
+    logs = list_rows("audit_log", [Query.equal("actor", uid), Query.equal("action", "ajukan_terlambat"), Query.order_desc("at")], limit=100)
+    for row in logs:
+        try: meta = json.loads(row.get("toValue") or row.get("meta") or "{}")
+        except Exception: meta = {}
+        if str(meta.get("date") or "") == target_date:
+            status = (reviews.get(row.get("$id")) or {}).get("status", "pending")
+            return {"approved": status == "approved", "status": status, "requestId": row.get("$id")}
+    return {"approved": False, "status": "not_submitted"}
 
 
 def action_register_fcm_token(uid: str, body: dict) -> dict:
     token = str(body.get("token") or "")
     if token:
         update_row("karyawan", uid, {"ekstra": json.dumps({**(json.loads((get_karyawan(uid) or {}).get("ekstra") or "{}")), "fcmToken": token})})
+    return {"ok": True}
+
+
+def action_today(uid: str, body: dict) -> dict:
+    tanggal = str(body.get("tanggal") or date_str())
+    rows = list_rows("absensi", [Query.equal("uid", uid), Query.equal("tanggal", tanggal), Query.order_asc("waktu")], limit=20)
+    masuk = next((r for r in rows if r.get("jenis") == "masuk"), None)
+    pulang = next((r for r in reversed(rows) if r.get("jenis") == "pulang"), None)
+    doc = {"date": tanggal}
+    if masuk:
+        doc["checkIn"] = {"ts": masuk.get("waktu"), "sessionId": masuk.get("sessionId"), "status": masuk.get("statusKeterlambatan")}
+    if pulang:
+        doc["checkOut"] = {"ts": pulang.get("waktu"), "sessionId": pulang.get("sessionId")}
+    return {"doc": doc if masuk or pulang else None}
+
+
+def action_riwayat_izin(uid: str, body: dict) -> dict:
+    logs = list_rows("audit_log", [Query.equal("actor", uid), Query.order_desc("at")], limit=100)
+    out = []
+    reviews = _dok_payload("late_permission_reviews")
+    absence_reviews = _dok_payload("absence_reviews")
+    for r in logs:
+        if r.get("action") not in ("ajukan_izin", "ajukan_terlambat"):
+            continue
+        try:
+            meta = json.loads(r.get("toValue") or r.get("meta") or "{}")
+        except Exception:
+            meta = {}
+        out.append({
+            "$id": r.get("$id"),
+            "startDate": meta.get("startDate") or meta.get("date") or "",
+            "endDate": meta.get("endDate") or meta.get("startDate") or meta.get("date") or "",
+            "category": meta.get("category") or ("Izin Terlambat" if r.get("action") == "ajukan_terlambat" else "Tidak Masuk"),
+            "reason": meta.get("reason") or "",
+            "requestedTime": meta.get("requestedTime") or "",
+            "status": ((absence_reviews.get(r.get("$id")) or {}).get("status") if r.get("action") == "ajukan_izin" else (reviews.get(r.get("$id")) or {}).get("status")) or "pending",
+            "at": r.get("at") or "",
+        })
+    return {"rows": out}
+
+
+def action_legacy_absen(uid: str, body: dict) -> dict:
+    typ = str(body.get("type") or body.get("jenis") or "checkIn")
+    payload = dict(body)
+    payload["foto"] = payload.get("foto") or payload.get("photoBase64") or payload.get("photo") or ""
+    return action_absen_pulang(uid, payload) if typ in ("checkOut", "pulang", "out") else action_absen_masuk(uid, payload)
+
+
+def action_legacy_register(uid: str, body: dict) -> dict:
+    payload = dict(body)
+    payload["ktpPhoto"] = payload.get("ktpPhoto") or payload.get("ktpBase64") or ""
+    return action_register(uid, payload)
+
+
+def action_legacy_interview(uid: str, body: dict) -> dict:
+    payload = dict(body)
+    payload["response"] = payload.get("response") or payload.get("jawaban") or ""
+    return action_respond_interview(uid, payload)
+
+
+def action_legacy_face(uid: str, body: dict) -> dict:
+    payload = dict(body)
+    payload["masterPhoto"] = payload.get("masterPhoto") or payload.get("photoBase64") or ""
+    return action_register_face(uid, payload)
+
+
+def action_upload(uid: str, body: dict) -> dict:
+    emp = get_karyawan(uid)
+    if not emp:
+        return {"error": "Akun belum terdaftar", "code": 403}
+    encoded = str(body.get("fileBase64") or "")
+    if not encoded:
+        return {"error": "Lampiran kosong", "code": 400}
+    try:
+        raw = base64.b64decode(encoded.split(",", 1)[-1], validate=True)
+    except Exception:
+        return {"error": "Format lampiran Base64 tidak valid", "code": 400}
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        return {"error": "Lampiran maksimal 2 MB", "code": 400}
+    fid = save_photo(base64.b64encode(raw).decode("ascii"), f"attachment_{uid}")
+    return {"ok": True, "fileId": fid}
+
+
+def action_delete_upload(uid: str, body: dict) -> dict:
+    fid = str(body.get("fileId") or body.get("path") or "").strip()
+    if not fid:
+        return {"ok": True}
+    try:
+        file_row = storage_admin().get_file(BUCKET, fid)
+        if not str(file_row.get("name") or "").startswith(f"attachment_{uid}_"):
+            return {"error": "Tidak berhak menghapus lampiran ini", "code": 403}
+        storage_admin().delete_file(BUCKET, fid)
+    except AppwriteException:
+        pass
     return {"ok": True}
 
 
@@ -992,6 +1192,23 @@ ACTIONS = {
     "ajukan_terlambat": action_ajukan_terlambat,
     "cek_izin_terlambat": action_cek_izin_terlambat,
     "register_fcm_token": action_register_fcm_token,
+    "today": action_today,
+    "riwayat_izin": action_riwayat_izin,
+    "unggah": action_upload,
+    "hapus_lampiran": action_delete_upload,
+    # Alias kompatibilitas untuk APK yang dibangun dari source sebelum kontrak API diseragamkan.
+    "saya": action_profile,
+    "get_profile": action_profile,
+    "office": action_office_config,
+    "configKantor": action_office_config,
+    "hariIni": action_today,
+    "riwayat": action_riwayat_absen,
+    "daftar": action_legacy_register,
+    "konfirmasi": action_legacy_interview,
+    "wajah": action_legacy_face,
+    "absen": action_legacy_absen,
+    "fotoSaya": lambda uid, body: {"fileId": (get_karyawan(uid) or {}).get("masterPhoto") or "", "url": ""},
+    "bersihkan": action_delete_upload,
 }
 
 
@@ -1005,17 +1222,26 @@ def main(context):
         raw = req.body or req.body_text or "{}"
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8", errors="replace")
-        try:
-            body = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
-            body = {}
+        if isinstance(raw, dict):
+            body = raw
+        else:
+            try:
+                body = json.loads(raw) if raw else {}
+            except (json.JSONDecodeError, TypeError):
+                body = {}
+        if not isinstance(body, dict):
+            return context.res.json({"error": "Body harus berupa objek JSON", "code": 400}, 400)
         action = str(body.get("action") or "").strip()
 
-        # uid dari header function (Appwrite menyuntikkan user id jika JWT valid)
-        uid = headers.get("x-appwrite-user-id") or body.get("uid") or ""
+        # Identitas hanya boleh berasal dari konteks autentikasi Appwrite.
+        # Jangan pernah mempercayai body.uid yang dapat dimanipulasi klien.
+        uid = headers.get("x-appwrite-user-id") or ""
         if not uid and jwt:
-            # fallback: biarkan kosong, aksi akan gagal autentikasi
-            pass
+            try:
+                account = Account(user_client(jwt)).get()
+                uid = account.get("$id") or account.get("id") or ""
+            except Exception:
+                uid = ""
         if not uid and action not in ("office_config",):
             return context.res.json({"error": "Unauthorized", "code": 401}, 401)
 
