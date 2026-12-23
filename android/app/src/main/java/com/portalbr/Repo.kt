@@ -46,7 +46,11 @@ object Repo {
             "type" to if (it["jenis"] in listOf("nasional", "national")) "national" else "joint_leave") }
 
     suspend fun notifications(): List<Map<String, Any?>> = rows("pemberitahuan")
-    suspend fun office(): OfficeConfig = OfficeConfig()
+    suspend fun office(): OfficeConfig {
+        val payload = Api.call("office_config").optJSONObject("office")
+            ?: throw ApiError("Konfigurasi kantor tidak diterima dari server.")
+        return OfficeConfig.fromJson(payload)
+    }
 
     suspend fun employee(uid: String): Employee? {
         val p = Api.call("saya").optJSONObject("profil") ?: return null

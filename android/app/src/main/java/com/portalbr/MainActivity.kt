@@ -26,6 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.google.zxing.BarcodeFormat
@@ -34,7 +37,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -207,8 +209,8 @@ private fun AppRoot(activity: Activity) {
                 else -> { Reminders.saveSchedule(ctx, e.workStart, e.workEnd, e.shiftLabel, e.workDays); loadHome(e); screen = Screen.Home(e) }
             }
         } catch (e: Exception) {
-            // A server data read failure is not an authentication failure. Keep the
-            // current screen/session; only a missing Appwrite session may route to Login.
+            // A Firestore read failure is not an authentication failure. Keep the
+            // current screen/session; only a null Firebase user may route to Login.
             notice = "Gagal memperbarui data dari server: ${e.message ?: "periksa koneksi internet lalu coba muat ulang."}"
         }
     }
@@ -550,17 +552,11 @@ internal val Line = androidx.compose.ui.graphics.Color(0xFFE3E8EE)
 internal val AmberPale = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 
 @Composable
-internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN", onLogoClick: (() -> Unit)? = null) {
+internal fun BrandHeader(subtitle: String = "ABSENSI KARYAWAN") {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        Image(
-            painter = painterResource(id = R.drawable.portal_br_logo),
-            contentDescription = if (onLogoClick != null) "Buka menu" else "Logo BR",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                .clickable(enabled = onLogoClick != null) { onLogoClick?.invoke() }
-        )
+        Surface(color = Navy, shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp), modifier = Modifier.size(42.dp)) {
+            Box(contentAlignment = Alignment.Center) { Text("◷", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.headlineMedium) }
+        }
         Column {
             Text("Portal BR", color = Navy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
             Text(subtitle, color = Muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
@@ -760,6 +756,8 @@ private fun HomeScreen(
     var notices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var noticeStatus by remember { mutableStateOf<String?>(null) }
     var gpsBusy by remember { mutableStateOf(false) }
+    var gpsDragX by remember { mutableFloatStateOf(0f) }
+    var gpsDragY by remember { mutableFloatStateOf(0f) }
     val gpsScope = rememberCoroutineScope()
     LaunchedEffect(selectedTab) {
         if (selectedTab == 3) {
@@ -851,9 +849,24 @@ private fun HomeScreen(
     Scaffold(
         containerColor = Warm,
         floatingActionButton = {
-            if (selectedTab == 0) ExtendedFloatingActionButton(onClick = { refreshGps() }, containerColor = Teal,
-                contentColor = androidx.compose.ui.graphics.Color.White) {
-                Text(if (gpsBusy) "Mencari GPS…" else "⟳  Refresh GPS", fontWeight = FontWeight.Bold)
+            if (selectedTab == 0) {
+                FloatingActionButton(
+                    onClick = { refreshGps() },
+                    modifier = Modifier
+                        .offset { IntOffset(gpsDragX.roundToInt(), gpsDragY.roundToInt()) }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                gpsDragX += dragAmount.x
+                                gpsDragY += dragAmount.y
+                            }
+                        },
+                    containerColor = Teal,
+                    contentColor = androidx.compose.ui.graphics.Color.White
+                ) {
+                    Text(if (gpsBusy) "…" else "↻", style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold)
+                }
             }
         },
         bottomBar = {
@@ -884,10 +897,14 @@ private fun HomeScreen(
         Column(Modifier.fillMaxSize().background(Warm).verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = inset.calculateBottomPadding() + if (selectedTab == 0) 90.dp else 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { drawerScope.launch { drawerState.open() } }, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)) { Text("☰  MENU", color = Navy, fontWeight = FontWeight.Bold) }
+                Text("Portal BR", color = Navy, fontWeight = FontWeight.Bold)
+            }
             when (selectedTab) {
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        BrandHeader("RUANG KARYAWAN") { drawerScope.launch { drawerState.open() } }
+                        BrandHeader("RUANG KARYAWAN")
                         TextButton(onClick = onLogout) { Text("Keluar", color = Muted) }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -995,7 +1012,7 @@ private fun HomeScreen(
                     }
                 }
                 1 -> {
-                    BrandHeader("RIWAYAT KEHADIRAN") { drawerScope.launch { drawerState.open() } }
+                    BrandHeader("RIWAYAT KEHADIRAN")
                     Text("Riwayat absensi", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     if (history.isEmpty()) Text("Belum ada riwayat kehadiran.", color = Muted)
                     history.forEach { day -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -1014,7 +1031,7 @@ private fun HomeScreen(
                     } } }
                 }
                 3 -> {
-                    BrandHeader("NOTIFIKASI") { drawerScope.launch { drawerState.open() } }
+                    BrandHeader("NOTIFIKASI")
                     Text("Pemberitahuan perusahaan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     noticeStatus?.let { Text(it, color = Muted) }
                     notices.forEach { n -> Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -1026,7 +1043,7 @@ private fun HomeScreen(
                     } }
                 }
                 6 -> {
-                    BrandHeader("PENGATURAN APLIKASI") { drawerScope.launch { drawerState.open() } }
+                    BrandHeader("PENGATURAN APLIKASI")
                     Text("Pengaturan", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
                         Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1038,7 +1055,7 @@ private fun HomeScreen(
                     }
                 }
                 7 -> {
-                    BrandHeader("TUGAS MANDOR") { drawerScope.launch { drawerState.open() } }
+                    BrandHeader("TUGAS MANDOR")
                     Text("Persetujuan lembur tim", color = Navy, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text("Hanya pengajuan anggota tim yang menjadi tanggung jawab Anda.", color = Muted)
                     if (mandorLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Teal)
@@ -1061,7 +1078,7 @@ private fun HomeScreen(
                     }
                 }
                 else -> {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PROFIL KARYAWAN") { drawerScope.launch { drawerState.open() } }; TextButton(onClick = onLogout) { Text("Keluar") } }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { BrandHeader("PROFIL KARYAWAN"); TextButton(onClick = onLogout) { Text("Keluar") } }
                     Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             if (!privateMasterPhotoUrl.isNullOrBlank()) {

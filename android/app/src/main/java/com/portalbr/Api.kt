@@ -32,7 +32,7 @@ object Api {
     }
 
     suspend fun call(aksi: String, data: JSONObject = JSONObject()): JSONObject {
-        data.put("aksi", aksi)
+        data.put("action", aksi)
         val r = Functions(client).createExecution("api", data.toString(), method = ExecutionMethod.POST)
         val body = try { JSONObject(r.responseBody.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
         if (r.responseStatusCode !in 200..299) throw ApiError(body.optString("error", "Kesalahan server (${r.responseStatusCode})"))

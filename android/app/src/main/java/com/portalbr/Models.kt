@@ -12,6 +12,19 @@ data class OfficeConfig(
     val hrContact: String = "kabib.belgindo@gmail.com"
 ) {
     companion object {
+        fun fromJson(d: org.json.JSONObject): OfficeConfig {
+            val def = OfficeConfig()
+            return OfficeConfig(
+                lat = d.optDouble("lat", def.lat),
+                lng = d.optDouble("lng", def.lng),
+                radiusM = d.optDouble("radiusM", def.radiusM).takeIf { it > 0 } ?: def.radiusM,
+                maxAccuracyM = d.optDouble("maxAccuracyM", def.maxAccuracyM).takeIf { it > 0 } ?: def.maxAccuracyM,
+                faceThreshold = d.optDouble("faceThreshold", def.faceThreshold),
+                spoofThreshold = d.optDouble("spoofThreshold", def.spoofThreshold),
+                hrContact = d.optString("hrContact", def.hrContact)
+            )
+        }
+
         fun from(d: DocumentSnapshot): OfficeConfig {
             if (!d.exists()) return OfficeConfig()
             val def = OfficeConfig()
