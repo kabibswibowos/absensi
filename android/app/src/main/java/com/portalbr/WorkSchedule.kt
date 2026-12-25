@@ -17,9 +17,15 @@ object WorkSchedule {
         else -> "normal"
     }
 
-    fun resolve(date: LocalDate, normalStart: String = "08:00", normalEnd: String = "16:00", label: String = "normal"): Daily {
-        if (date.dayOfWeek == DayOfWeek.SUNDAY) return Daily(normalizeLabel(label), normalStart, normalEnd, false)
+    /** Jika HR menetapkan workDays, daftar itu menjadi sumber utama termasuk hari Minggu.
+     * Jika belum diisi, pola bawaan tetap Senin-Sabtu.
+     */
+    fun isWorkDay(date: LocalDate, workDays: List<Int> = emptyList()): Boolean =
+        if (workDays.isNotEmpty()) date.dayOfWeek.value in workDays else date.dayOfWeek != DayOfWeek.SUNDAY
+
+    fun resolve(date: LocalDate, normalStart: String = "08:00", normalEnd: String = "16:00", label: String = "normal", workDays: List<Int> = emptyList()): Daily {
         val kind = normalizeLabel(label)
+        if (!isWorkDay(date, workDays)) return Daily(kind, normalStart, normalEnd, false)
         if (kind == "shift1" || kind == "shift2") {
             val times = when (date.dayOfWeek) {
                 DayOfWeek.SATURDAY -> if (kind == "shift1") ("06:00" to "11:30") else ("11:30" to "17:00")
@@ -35,15 +41,12 @@ object WorkSchedule {
         return Daily("normal", normalStart, end, true)
     }
 
-    fun isWorkDay(date: LocalDate, workDays: List<Int> = emptyList()): Boolean =
-        date.dayOfWeek != DayOfWeek.SUNDAY && (workDays.isEmpty() || date.dayOfWeek.value in workDays)
+    fun startTime(date: LocalDate, fallback: String = "08:00", label: String = "normal", workDays: List<Int> = emptyList()): String =
+        resolve(date, fallback, "16:00", label, workDays).start
 
-    fun startTime(date: LocalDate, fallback: String = "08:00", label: String = "normal"): String =
-        resolve(date, fallback, "16:00", label).start
+    fun endTime(date: LocalDate, fallback: String = "16:00", label: String = "normal", workDays: List<Int> = emptyList()): String =
+        resolve(date, "08:00", fallback, label, workDays).end
 
-    fun endTime(date: LocalDate, fallback: String = "16:00", label: String = "normal"): String =
-        resolve(date, "08:00", fallback, label).end
-
-    fun overtimeDefaultEnd(date: LocalDate, fallback: String = "16:00", label: String = "normal"): String =
-        runCatching { LocalTime.parse(endTime(date, fallback, label)).plusHours(4).format(fmt) }.getOrDefault("20:00")
+    fun overtimeDefaultEnd(date: LocalDate, fallback: String = "16:00", label: String = "normal", workDays: List<Int> = emptyList()): String =
+        runCatching { LocalTime.parse(endTime(date, fallback, label, workDays)).plusHours(4).format(fmt) }.getOrDefault("20:00")
 }

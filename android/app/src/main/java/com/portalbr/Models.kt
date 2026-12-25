@@ -1,7 +1,7 @@
 package com.portalbr
 
 
-/** Pengaturan kantor, diubah HRD dari aplikasi desktop (koleksi config/office). */
+/** Konfigurasi kantor yang dikirim oleh Appwrite Function kepada aplikasi karyawan. */
 data class OfficeConfig(
     val lat: Double = -7.050674,
     val lng: Double = 110.632633,
@@ -12,6 +12,19 @@ data class OfficeConfig(
     val hrContact: String = "kabib.belgindo@gmail.com"
 ) {
     companion object {
+        fun fromJson(d: org.json.JSONObject): OfficeConfig {
+            val def = OfficeConfig()
+            return OfficeConfig(
+                lat = d.optDouble("lat", def.lat),
+                lng = d.optDouble("lng", def.lng),
+                radiusM = d.optDouble("radiusM", def.radiusM).takeIf { it > 0 } ?: def.radiusM,
+                maxAccuracyM = d.optDouble("maxAccuracyM", def.maxAccuracyM).takeIf { it > 0 } ?: def.maxAccuracyM,
+                faceThreshold = d.optDouble("faceThreshold", def.faceThreshold),
+                spoofThreshold = d.optDouble("spoofThreshold", def.spoofThreshold),
+                hrContact = d.optString("hrContact", def.hrContact)
+            )
+        }
+
         fun from(d: DocumentSnapshot): OfficeConfig {
             if (!d.exists()) return OfficeConfig()
             val def = OfficeConfig()
@@ -46,15 +59,37 @@ data class Employee(
     val interviewResponse: String,
     val faceEnrollmentUntil: Timestamp?,
     val face: List<FloatArray>,  // beberapa template wajah (192 dimensi)
+    val birthDate: String = "",
     val isCoordinator: Boolean = false,
-    val birthDate: String = ""
+    val address: String = "",
+    val nik: String = "",
+    val birthPlace: String = "",
+    val gender: String = "",
+    val religion: String = "",
+    val education: Map<String, Any?> = emptyMap(),
+    val previousWorkHistory: List<Map<String, Any?>> = emptyList(),
+    val workArea: String = "",
+    val division: String = "",
+    val joinDate: String = "",
+    val registeredAt: String = "",
+    val lifecycleReason: String = "",
+    val lifecycleEffectiveDate: String = ""
 ) {
     val active get() = status == "active" && position.isNotBlank()
 
     companion object {
         const val DIM = 192
         fun from(d: DocumentSnapshot): Employee {
-            val flat = (d.get("faceEmbedding") as? List<*>)?.map { (it as Number).toFloat() } ?: emptyList()
+            val rawFace = d.get("faceEmbedding")
+            val faceValues: List<*> = when (rawFace) {
+                is List<*> -> rawFace
+                is String -> runCatching {
+                    val a = org.json.JSONArray(rawFace)
+                    (0 until a.length()).map { a.get(it) }
+                }.getOrDefault(emptyList<Any>())
+                else -> emptyList<Any>()
+            }
+            val flat = faceValues.mapNotNull { (it as? Number)?.toFloat() }
             val templates = flat.chunked(DIM).filter { it.size == DIM }.map { it.toFloatArray() }
             return Employee(
                 uid = d.id,
@@ -66,7 +101,7 @@ data class Employee(
                 workStart = d.getString("workStart") ?: "08:00",
                 workEnd = d.getString("workEnd") ?: "16:00",
                 workDays = ((d.get("workDays") ?: d.get("workingDays")) as? List<*>)?.mapNotNull { (it as? Number)?.toInt()?.takeIf { n -> n in 1..7 } }?.distinct()?.sorted() ?: emptyList(),
-                shiftLabel = WorkSchedule.normalizeLabel(d.getString("shiftLabel") ?: d.getString("shift") ?: d.getString("scheduleType")),
+                shiftLabel = WorkSchedule.normalizeLabel(d.getString("shiftLabel") ?: d.getString("jadwal") ?: d.getString("shift") ?: d.getString("scheduleType")),
                 deviceId = d.getString("deviceId") ?: "",
                 employeeId = d.getString("employeeId") ?: "",
                 masterPhoto = d.getString("masterPhoto") ?: "",
@@ -75,8 +110,23 @@ data class Employee(
                 interviewResponse = d.getString("interviewResponse") ?: "pending",
                 faceEnrollmentUntil = d.getTimestamp("faceEnrollmentUntil"),
                 face = templates,
+                birthDate = d.getString("birthDate") ?: "",
                 isCoordinator = d.getBoolean("isCoordinator") == true,
-                birthDate = d.getString("birthDate") ?: ""
+                address = d.getString("address") ?: "",
+                nik = d.getString("nik") ?: "",
+                birthPlace = d.getString("birthPlace") ?: "",
+                gender = d.getString("gender") ?: "",
+                religion = d.getString("religion") ?: "",
+                education = (d.get("education") as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap(),
+                previousWorkHistory = (d.get("workHistory") as? List<*>)?.mapNotNull { item ->
+                    (item as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value }
+                } ?: emptyList(),
+                workArea = d.getString("workArea") ?: d.getString("jobSection") ?: d.getString("section") ?: d.getString("department") ?: "",
+                division = d.getString("division") ?: d.getString("divisionName") ?: "",
+                joinDate = d.getString("joinDate") ?: d.getString("startDate") ?: d.getString("hireDate") ?: d.getString("employmentStartDate") ?: "",
+                registeredAt = d.getString("registeredAt") ?: "",
+                lifecycleReason = d.getString("lifecycleReason") ?: "",
+                lifecycleEffectiveDate = d.getString("lifecycleEffectiveDate") ?: ""
             )
         }
     }
@@ -121,16 +171,4 @@ object NameFmt {
         }
         return sb.toString()
     }
-}
-
-/** Umur genap dari tanggal lahir (dd-MM-yyyy, dd/MM/yyyy, atau yyyy-MM-dd). */
-fun umurDari(lahir: String): Int? {
-    val teks = lahir.trim().replace('/', '-')
-    val tgl = listOf("dd-MM-uuuu", "uuuu-MM-dd").firstNotNullOfOrNull { pola ->
-        runCatching {
-            java.time.LocalDate.parse(teks, java.time.format.DateTimeFormatter.ofPattern(pola)
-                .withResolverStyle(java.time.format.ResolverStyle.STRICT))
-        }.getOrNull()
-    } ?: return null
-    return java.time.Period.between(tgl, java.time.LocalDate.now(Config.ZONE)).years.takeIf { it in 0..120 }
 }

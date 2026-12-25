@@ -25,7 +25,9 @@ object Geo {
         val loc = client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, CancellationTokenSource().token).await()
         if (loc != null) {
             val mock = if (Build.VERSION.SDK_INT >= 31) loc.isMock else @Suppress("DEPRECATION") loc.isFromMockProvider
-            if (mock) SecurityGuard.mockLocationSeen = true
+            // Hanya hasil lokasi baru yang berhasil diperoleh dapat memperbarui latch.
+            // Jika lokasi null/gagal, deteksi mock sebelumnya tidak dihapus.
+            SecurityGuard.recordLocationCheck(mock)
         }
         return loc
     }

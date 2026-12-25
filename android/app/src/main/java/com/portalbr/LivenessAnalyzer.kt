@@ -50,102 +50,127 @@ class LivenessAnalyzer(
 
     override fun analyze(proxy: ImageProxy) {
         if (finished) { proxy.close(); return }
-        val bmp: Bitmap = try {
-            val raw = proxy.toBitmap()
+        var raw: Bitmap? = null
+        var bmp: Bitmap? = null
+        var keepBmp = false
+        try {
+            val source = proxy.toBitmap()
+            raw = source
             val m = Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) }
-            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
-        } catch (e: Exception) { proxy.close(); return }
-        proxy.close()
-        val faces = try {
-            Tasks.await(engine.detector.process(InputImage.fromBitmap(bmp, 0)))
-        } catch (e: Exception) { return }
-        try { handle(bmp, faces) } catch (e: Exception) { onMessage("Terjadi kesalahan: ${e.message}") }
+            bmp = Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
+        } catch (_: Exception) {
+            return
+        } finally {
+            proxy.close()
+        }
+        try {
+            val source = raw
+            val rotated = bmp ?: return
+            if (source != null && source !== rotated && !source.isRecycled) source.recycle()
+            val faces = try {
+                Tasks.await(engine.detector.process(InputImage.fromBitmap(rotated, 0)))
+            } catch (_: Exception) { return }
+            keepBmp = handle(rotated, faces)
+        } catch (e: Exception) {
+            onMessage("Terjadi kesalahan: ${e.message}")
+        } finally {
+            val source = raw
+            val rotated = bmp
+            if (source != null && source !== rotated && !source.isRecycled) source.recycle()
+            if (!keepBmp && rotated != null && !rotated.isRecycled) rotated.recycle()
+        }
     }
 
-    private fun handle(bmp: Bitmap, faces: List<Face>) {
+    private fun handle(bmp: Bitmap, faces: List<Face>): Boolean {
         if (faces.size != 1) {
             stable = 0
             onMessage("Pengambilan gambar gagal, wajah kurang jelas.")
-            return
+            return false
         }
         val f = faces[0]
         val crop = engine.crop(bmp, f.boundingBox, 0.2f)
-        val luma = engine.luma(crop)
-        val ratio = f.boundingBox.width().toFloat() / bmp.width
-        when {
-            luma < 70 -> { stable = 0; onMessage("Cahaya terlalu gelap, coba pindah ke tempat yang lebih terang."); return }
-            luma > 215 -> { stable = 0; onMessage("Pengambilan gambar gagal, wajah kurang jelas."); return }
-            ratio < 0.28f || ratio > 0.85f -> { stable = 0; onMessage("Pengambilan gambar gagal, wajah kurang jelas."); return }
-        }
-        val yaw = f.headEulerAngleY
-        val pitch = f.headEulerAngleX
-        val l = f.leftEyeOpenProbability ?: 1f
-        val r = f.rightEyeOpenProbability ?: 1f
-        val frontal = abs(yaw) < 12 && abs(pitch) < 15
-        val eyesOpen = l > 0.6f && r > 0.6f
-
-        if (phase == 0) {
-            if (!frontal || !eyesOpen) { stable = 0; onMessage("Hadapkan wajah ke kamera dan tahan sebentar."); return }
-            pitchSum += pitch
-            if (++stable < 6) { onMessage("Tahan sebentar..."); return }
-            basePitch = pitchSum / stable
-            pitchSum = 0f
-            startEmb = engine.embed(crop)
-            phase = 1
-            phaseStart = System.currentTimeMillis()
-            return
-        }
-
-        if (phase in 1..challenges.size) {
-            val c = challenges[phase - 1]
-            if (System.currentTimeMillis() - phaseStart > 20_000) {
-                phase = 0; stable = 0; blinkState = 0; nodState = 0; pitchSum = 0f
-                onMessage("Waktu habis. Hadap lurus ke kamera, ulangi")
-                return
+        try {
+            val luma = engine.luma(crop)
+            val ratio = f.boundingBox.width().toFloat() / bmp.width
+            when {
+                luma < 70 -> { stable = 0; onMessage("Cahaya terlalu gelap, coba pindah ke tempat yang lebih terang."); return false }
+                luma > 215 -> { stable = 0; onMessage("Pengambilan gambar gagal, wajah kurang jelas."); return false }
+                ratio < 0.28f || ratio > 0.85f -> { stable = 0; onMessage("Pengambilan gambar gagal, wajah kurang jelas."); return false }
             }
-            onMessage("Langkah $phase/${challenges.size}: ${c.text}")
-            val ok = when (c) {
-                Challenge.BLINK -> {
-                    val open = l > 0.7f && r > 0.7f
-                    val closed = l < 0.25f && r < 0.25f
-                    when (blinkState) {
-                        0 -> { if (open) blinkState = 1; false }
-                        1 -> { if (closed) blinkState = 2; false }
-                        else -> open
+            val yaw = f.headEulerAngleY
+            val pitch = f.headEulerAngleX
+            val l = f.leftEyeOpenProbability ?: 1f
+            val r = f.rightEyeOpenProbability ?: 1f
+            val frontal = abs(yaw) < 12 && abs(pitch) < 15
+            val eyesOpen = l > 0.6f && r > 0.6f
+
+            if (phase == 0) {
+                if (!frontal || !eyesOpen) { stable = 0; onMessage("Hadapkan wajah ke kamera dan tahan sebentar."); return false }
+                pitchSum += pitch
+                if (++stable < 6) { onMessage("Tahan sebentar..."); return false }
+                basePitch = pitchSum / stable
+                pitchSum = 0f
+                startEmb = engine.embed(crop)
+                phase = 1
+                phaseStart = System.currentTimeMillis()
+                return false
+            }
+
+            if (phase in 1..challenges.size) {
+                val c = challenges[phase - 1]
+                if (System.currentTimeMillis() - phaseStart > 20_000) {
+                    phase = 0; stable = 0; blinkState = 0; nodState = 0; pitchSum = 0f
+                    onMessage("Waktu habis. Hadap lurus ke kamera, ulangi")
+                    return false
+                }
+                onMessage("Langkah $phase/${challenges.size}: ${c.text}")
+                val ok = when (c) {
+                    Challenge.BLINK -> {
+                        val open = l > 0.7f && r > 0.7f
+                        val closed = l < 0.25f && r < 0.25f
+                        when (blinkState) {
+                            0 -> { if (open) blinkState = 1; false }
+                            1 -> { if (closed) blinkState = 2; false }
+                            else -> open
+                        }
                     }
+                    Challenge.NOD -> {
+                        val dev = abs(pitch - basePitch)
+                        if (nodState == 0) { if (dev >= 12f) nodState = 1; false } else dev <= 6f
+                    }
+                    Challenge.TURN -> abs(yaw) >= 22
+                    Challenge.SMILE -> (f.smilingProbability ?: 0f) > 0.8f
                 }
-                Challenge.NOD -> {
-                    val dev = abs(pitch - basePitch)
-                    if (nodState == 0) { if (dev >= 12f) nodState = 1; false } else dev <= 6f
-                }
-                Challenge.TURN -> abs(yaw) >= 22
-                Challenge.SMILE -> (f.smilingProbability ?: 0f) > 0.8f
+                if (ok) { phase++; blinkState = 0; nodState = 0; phaseStart = System.currentTimeMillis() }
+                return false
             }
-            if (ok) { phase++; blinkState = 0; nodState = 0; phaseStart = System.currentTimeMillis() }
-            return
-        }
 
-        // Tahap akhir: wajah lurus, ambil sampel
-        if (!frontal || !eyesOpen) { onMessage("Hadapkan wajah ke kamera dan tahan sebentar."); return }
-        val now = System.currentTimeMillis()
-        if (now - lastSampleAt < 300) return
-        lastSampleAt = now
-        onMessage("Mengambil gambar wajah ${embs.size + 1}/$samplesNeeded...")
-        if (firstPhoto == null) firstPhoto = bmp
-        spoofs += engine.spoofScore(crop)
-        embs += engine.embed(crop)
-        lumaSum += luma
-        if (embs.size >= samplesNeeded) {
-            finished = true
-            onDone(
-                CaptureResult(
+            if (!frontal || !eyesOpen) { onMessage("Hadapkan wajah ke kamera dan tahan sebentar."); return false }
+            val now = System.currentTimeMillis()
+            if (now - lastSampleAt < 300) return false
+            lastSampleAt = now
+            onMessage("Mengambil gambar wajah ${embs.size + 1}/$samplesNeeded...")
+            val spoof = engine.spoofScore(crop)
+            val embedding = engine.embed(crop)
+            val retained = firstPhoto == null
+            if (retained) firstPhoto = bmp
+            spoofs += spoof
+            embs += embedding
+            lumaSum += luma
+            if (embs.size >= samplesNeeded) {
+                finished = true
+                onDone(CaptureResult(
                     photo = firstPhoto!!,
                     embeddings = embs.toList(),
                     spoofScore = spoofs.average().toFloat(),
                     startSimilarity = FaceEngine.cosine(startEmb!!, embs[0]),
                     luma = lumaSum / embs.size
-                )
-            )
+                ))
+            }
+            return retained
+        } finally {
+            if (!crop.isRecycled) crop.recycle()
         }
     }
+
 }

@@ -45,12 +45,16 @@ class FaceEngine(ctx: Context) {
 
     private fun fill(buf: ByteBuffer, bmp: Bitmap, size: Int, mean: Float, std: Float) {
         val b = Bitmap.createScaledBitmap(bmp, size, size, true)
-        val px = IntArray(size * size)
-        b.getPixels(px, 0, size, 0, 0, size, size)
-        for (p in px) {
-            buf.putFloat((((p shr 16) and 255) - mean) / std)
-            buf.putFloat((((p shr 8) and 255) - mean) / std)
-            buf.putFloat(((p and 255) - mean) / std)
+        try {
+            val px = IntArray(size * size)
+            b.getPixels(px, 0, size, 0, 0, size, size)
+            for (p in px) {
+                buf.putFloat((((p shr 16) and 255) - mean) / std)
+                buf.putFloat((((p shr 8) and 255) - mean) / std)
+                buf.putFloat(((p and 255) - mean) / std)
+            }
+        } finally {
+            if (b !== bmp && !b.isRecycled) b.recycle()
         }
     }
 
@@ -85,11 +89,15 @@ class FaceEngine(ctx: Context) {
     fun luma(face: Bitmap): Float {
         val s = 32
         val b = Bitmap.createScaledBitmap(face, s, s, true)
-        val px = IntArray(s * s)
-        b.getPixels(px, 0, s, 0, 0, s, s)
-        var sum = 0.0
-        for (p in px) sum += 0.299 * ((p shr 16) and 255) + 0.587 * ((p shr 8) and 255) + 0.114 * (p and 255)
-        return (sum / px.size).toFloat()
+        try {
+            val px = IntArray(s * s)
+            b.getPixels(px, 0, s, 0, 0, s, s)
+            var sum = 0.0
+            for (p in px) sum += 0.299 * ((p shr 16) and 255) + 0.587 * ((p shr 8) and 255) + 0.114 * (p and 255)
+            return (sum / px.size).toFloat()
+        } finally {
+            if (b !== face && !b.isRecycled) b.recycle()
+        }
     }
 
     companion object {

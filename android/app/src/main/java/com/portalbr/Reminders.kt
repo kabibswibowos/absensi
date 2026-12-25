@@ -52,8 +52,8 @@ object Reminders {
         for (offset in 0..7) {
             val date = now.toLocalDate().plusDays(offset.toLong())
             if (!WorkSchedule.isWorkDay(date, workDays)) continue
-            val time = if (type == "in") WorkSchedule.startTime(date, baseStart, shiftLabel)
-                else WorkSchedule.endTime(date, baseEnd, shiftLabel)
+            val time = if (type == "in") WorkSchedule.startTime(date, baseStart, shiftLabel, workDays)
+                else WorkSchedule.endTime(date, baseEnd, shiftLabel, workDays)
             val candidate = date.atTime(LocalTime.parse(time)).atZone(Config.ZONE)
             if (candidate.isAfter(now)) return candidate
         }
@@ -70,9 +70,16 @@ object Reminders {
             val pi = pending(ctx, type); am.cancel(pi)
             if (!enabled) continue
             val at = runCatching { nextAlarm(type, baseStart, baseEnd, shiftLabel, workDays) }.getOrNull() ?: continue
-            val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-            if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toInstant().toEpochMilli(), pi)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toInstant().toEpochMilli(), pi)
+            val triggerAt = at.toInstant().toEpochMilli()
+            val exact = Build.VERSION.SDK_INT < 31 || runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
+            try {
+                if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } catch (_: SecurityException) {
+                // Izin exact alarm dapat dicabut di antara pemeriksaan dan penjadwalan.
+                // Turun ke alarm non-exact agar pengingat tetap terjadwal.
+                runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+            }
         }
     }
     class AlarmReceiver : BroadcastReceiver() {
@@ -80,8 +87,9 @@ object Reminders {
             val type = intent.getStringExtra("type") ?: return
             scheduleAll(ctx)
             val today = LocalDate.now(Config.ZONE)
-            if (!WorkSchedule.isWorkDay(today)) return
             val sp = p(ctx)
+            val workDays = sp.getStringSet("workDays", emptySet())?.mapNotNull { it.toIntOrNull() } ?: emptyList()
+            if (!WorkSchedule.isWorkDay(today, workDays)) return
             if (sp.getString("uid", null) == null) return
             val done = sp.getString(if (type == "in") "lastIn" else "lastOut", "") == today.toString()
             if (done) return

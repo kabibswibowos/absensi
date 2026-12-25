@@ -9,8 +9,10 @@ import java.io.File
 /** Pemeriksaan otomatis: USB debugging, root, dan fake GPS. */
 object SecurityGuard {
 
-    /** Diisi true jika sekali saja lokasi bertanda mock terdeteksi pada sesi ini. */
+    /** Latch mock hanya berubah setelah hasil lokasi baru berhasil diterima. */
     @Volatile var mockLocationSeen = false
+
+    fun recordLocationCheck(isMock: Boolean) { mockLocationSeen = isMock }
 
     data class Result(val usbDebug: Boolean, val root: Boolean, val fakeGps: Boolean, val fakeGpsApps: List<String>) {
         val ok get() = !usbDebug && !root && !fakeGps

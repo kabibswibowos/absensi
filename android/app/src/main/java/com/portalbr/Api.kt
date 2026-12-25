@@ -15,6 +15,10 @@ object Api {
     private const val ENDPOINT = "https://sgp.cloud.appwrite.io/v1"
     private const val PROJECT = "6b28d1ee00115d5b8027"
     private var c: Client? = null
+    @Volatile var lastSuccessMillis: Long = 0L
+        private set
+    @Volatile var lastError: String? = null
+        private set
     val client: Client get() = c ?: error("Api belum diinisialisasi")
     val account get() = Account(client)
 
@@ -32,10 +36,18 @@ object Api {
     }
 
     suspend fun call(aksi: String, data: JSONObject = JSONObject()): JSONObject {
+        data.remove("action")
         data.put("aksi", aksi)
-        val r = Functions(client).createExecution("api", data.toString(), method = ExecutionMethod.POST)
-        val body = try { JSONObject(r.responseBody.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
-        if (r.responseStatusCode !in 200..299) throw ApiError(body.optString("error", "Kesalahan server (${r.responseStatusCode})"))
-        return body
+        try {
+            val r = Functions(client).createExecution("api", data.toString(), method = ExecutionMethod.POST)
+            val body = try { JSONObject(r.responseBody.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            if (r.responseStatusCode !in 200..299) throw ApiError(body.optString("error", "Kesalahan server (${r.responseStatusCode})"))
+            lastSuccessMillis = System.currentTimeMillis()
+            lastError = null
+            return body
+        } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
+            throw e
+        }
     }
 }

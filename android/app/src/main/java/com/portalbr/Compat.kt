@@ -3,7 +3,7 @@ package com.portalbr
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Pengganti ringan Timestamp/DocumentSnapshot Firestore agar UI lama tetap dipakai. */
+/** Pengganti ringan Timestamp/DocumentSnapshot database lama agar UI lama tetap dipakai. */
 class Ts(val millis: Long) { fun toDate() = java.util.Date(millis) }
 typealias Timestamp = Ts
 
